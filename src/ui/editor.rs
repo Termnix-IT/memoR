@@ -1,14 +1,37 @@
-//! Centered editor column. This is the only module that calls gpui-base input APIs, so a
-//! gpui-base upgrade only has to be absorbed here (see DESIGN.md §5).
+//! Centered editor column, the Ctrl+P search field, and list scrollbars. This is the only
+//! module that calls gpui-base APIs, so a gpui-base upgrade only has to be absorbed here
+//! (see DESIGN.md §5).
 
 use gpui::{
-    App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px, relative,
+    Subscription, UniformListScrollHandle, Window, div, px, relative, transparent_black,
 };
-use gpui_base::input::{InputEditorStyle, InputEvent, RopeExt as _, Textarea, TextareaState};
+use gpui_base::input::{
+    Escape, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp, RopeExt as _,
+    Textarea, TextareaState,
+};
+use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 
 use crate::theme::{Theme, color, size};
+
+/// Sets up gpui-base. Its scrollbars, the editor's included, get a transparent track and a
+/// thumb in memoR's colors; gpui-base's own thumb is nearly invisible on the dark chrome.
+pub fn init(cx: &mut App) {
+    gpui_base::init(cx);
+    let theme = BaseTheme::global_mut(cx);
+    let scrollbar = std::mem::take(&mut theme.scrollbar);
+    let clear = transparent_black();
+    theme.scrollbar = scrollbar.with_styles(
+        ScrollbarStyles::default()
+            .track(|track| track.bg(clear).border_color(clear))
+            .track_hover(|track| track.bg(clear).border_color(clear))
+            .track_active(|track| track.bg(clear).border_color(clear))
+            .thumb(|thumb| thumb.bg(Hsla::from(color::scrollbar_thumb())))
+            .thumb_hover(|thumb| thumb.bg(Hsla::from(color::scrollbar_thumb_hover())))
+            .thumb_active(|thumb| thumb.bg(Hsla::from(color::scrollbar_thumb_hover()))),
+    );
+}
 
 /// Character and line counts shown in the status bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,5 +176,94 @@ impl Render for Editor {
                     .max_w(theme.editor_max_width)
                     .child(Textarea::new(&self.input)),
             )
+    }
+}
+
+pub enum SearchFieldEvent {
+    Changed,
+    /// Enter, once any IME composition is committed.
+    Submitted,
+    Up,
+    Down,
+    /// Escape.
+    Cancelled,
+    /// Focus moved somewhere else.
+    Blurred,
+}
+
+/// The single-line field of the Ctrl+P box. It lives here so that gpui-base's input APIs
+/// stay in this one module.
+pub struct SearchField {
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+impl EventEmitter<SearchFieldEvent> for SearchField {}
+
+impl SearchField {
+    pub fn new(placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = placeholder.to_string();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_editor_style(editor_style());
+            state
+        });
+        let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => cx.emit(SearchFieldEvent::Changed),
+            InputEvent::PressEnter { .. } => cx.emit(SearchFieldEvent::Submitted),
+            InputEvent::Blur => cx.emit(SearchFieldEvent::Blurred),
+            InputEvent::Focus => {}
+        });
+        Self {
+            input,
+            _subscription: subscription,
+        }
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+}
+
+impl Render for SearchField {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Up, Down and Escape move through the list instead of the field's own text, so they
+        // are caught before the field handles them. An IME keeps these keys while composing.
+        div()
+            .w_full()
+            .capture_action(cx.listener(|_, _: &MoveUp, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SearchFieldEvent::Up);
+            }))
+            .capture_action(cx.listener(|_, _: &MoveDown, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SearchFieldEvent::Down);
+            }))
+            .capture_action(cx.listener(|_, _: &Escape, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SearchFieldEvent::Cancelled);
+            }))
+            .child(Input::new(&self.input))
+    }
+}
+
+/// A vertical scrollbar for a list, drawn like the editor's. Put it in a `relative` parent
+/// together with the list; it covers that parent. With `always`, it stays shown while the
+/// list has more rows than fit, so the rows below are not mistaken for the end of the
+/// list. Otherwise it shows only while the list scrolls, as in the editor.
+pub fn list_scrollbar(handle: &UniformListScrollHandle, always: bool) -> AnyElement {
+    let scrollbar = Scrollbar::vertical(handle);
+    if always {
+        scrollbar.mode(ScrollbarMode::Always).into_any_element()
+    } else {
+        scrollbar.into_any_element()
     }
 }

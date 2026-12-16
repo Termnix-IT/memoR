@@ -1,14 +1,15 @@
-//! Tab bar: sidebar toggle (while the sidebar is closed), tabs and the new-tab button.
+//! Tab bar: sidebar toggle (while the sidebar is closed), tabs and the new-tab button; and the
+//! breadcrumb shown under it in Vault mode.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder, px,
+    App, ClickEvent, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Window, div, prelude::FluentBuilder, px,
 };
 
-use crate::theme::{color, size, text};
+use crate::theme::{Theme, color, size, text};
 
 type IndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub(super) type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -315,6 +316,57 @@ impl RenderOnce for TabBar {
                     .pl_2()
                     .pr_1()
                     .child(icon_button("new-tab", "+", self.on_new)),
+            )
+    }
+}
+
+/// The active file's path, shown under the tab bar in Vault mode and lined up with the text
+/// column. Folders are muted; the file name uses the body color.
+#[derive(IntoElement)]
+pub struct Breadcrumb {
+    segments: Vec<SharedString>,
+}
+
+impl Breadcrumb {
+    pub fn new(segments: Vec<SharedString>) -> Self {
+        Self { segments }
+    }
+}
+
+impl RenderOnce for Breadcrumb {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let max_width = Theme::global(cx).editor_max_width;
+        // One line of text, cut at the start when too long: a file outside the Vault shows
+        // its absolute path, and the file name at the end must stay visible.
+        let line = self.segments.last().map(|name| {
+            // Two spaces each side keep the spacing the separate segments used to have.
+            let text = self.segments.join("  /  ");
+            let name = text.len() - name.len()..text.len();
+            let bright = HighlightStyle {
+                color: Some(color::text().into()),
+                ..HighlightStyle::default()
+            };
+            StyledText::new(text).with_highlights([(name, bright)])
+        });
+        div()
+            .flex_none()
+            .h(size::BREADCRUMB_HEIGHT)
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(size::EDITOR_MIN_PADDING_X)
+            .bg(color::surface_bg())
+            .child(
+                div()
+                    .w_full()
+                    .max_w(max_width)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_start()
+                    .text_size(text::UI_SMALL)
+                    .text_color(color::text_muted())
+                    .children(line),
             )
     }
 }

@@ -21,6 +21,10 @@ pub mod color {
     pub fn text_muted() -> Rgba {
         rgb(0x7A7A7A)
     }
+    /// Names in the file tree: quieter than body text, so the open file stands out.
+    pub fn text_secondary() -> Rgba {
+        rgb(0xA6A6A6)
+    }
     /// A control with nothing to do right now, such as a scroll arrow at the end.
     pub fn text_disabled() -> Rgba {
         rgb(0x444444)
@@ -32,6 +36,13 @@ pub mod color {
     pub fn selected_bg() -> Rgba {
         rgba(0xFFFFFF17)
     }
+    /// Scrollbar thumbs, in the editor and in lists. The track stays transparent.
+    pub fn scrollbar_thumb() -> Rgba {
+        rgb(0x2A2A2A)
+    }
+    pub fn scrollbar_thumb_hover() -> Rgba {
+        rgb(0x3A3A3A)
+    }
     /// Body text at 16% opacity, so selection adds no new hue.
     pub fn selection() -> Rgba {
         rgba(0xDCDCDC29)
@@ -39,7 +50,8 @@ pub mod color {
     pub fn caret() -> Rgba {
         text()
     }
-    /// Dims the window behind a confirmation dialog.
+    /// Dims the window behind a confirmation dialog or the Ctrl+P box, so either stands
+    /// apart without a shadow.
     pub fn scrim() -> Rgba {
         rgba(0x0000008C)
     }
@@ -68,6 +80,23 @@ pub mod size {
     pub const BUTTON_HEIGHT: Pixels = px(28.);
     pub const BUTTON_PADDING_X: Pixels = px(14.);
     pub const BUTTON_RADIUS: Pixels = px(4.);
+    pub const BREADCRUMB_HEIGHT: Pixels = px(28.);
+    pub const TREE_ROW_HEIGHT: Pixels = px(26.);
+    /// Indent per folder level in the tree, and the width of the folder arrow.
+    pub const TREE_INDENT: Pixels = px(14.);
+    pub const TREE_PADDING_X: Pixels = px(10.);
+    /// Space between the sidebar header and the first row of the tree.
+    pub const TREE_PADDING_TOP: Pixels = px(4.);
+    pub const QUICK_OPEN_WIDTH: Pixels = px(560.);
+    /// Gap between the top of the window content and the Ctrl+P box: just below the tab
+    /// bar, so the box covers the breadcrumb instead of cutting through its text.
+    pub const QUICK_OPEN_TOP: Pixels = px(40.);
+    pub const QUICK_OPEN_FIELD_HEIGHT: Pixels = px(40.);
+    pub const QUICK_OPEN_ROW_HEIGHT: Pixels = px(30.);
+    /// Space above and below the Ctrl+P list.
+    pub const QUICK_OPEN_LIST_PADDING_Y: Pixels = px(4.);
+    /// The Ctrl+P list grows up to this many rows, then scrolls.
+    pub const QUICK_OPEN_VISIBLE_ROWS: usize = 12;
 }
 
 /// UI text sizes in logical pixels (body text lives in [`Theme`] because config can change it).

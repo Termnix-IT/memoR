@@ -1,10 +1,10 @@
-//! Toggleable left sidebar. Phase 1 draws the frame; the file tree arrives in Phase 3.
+//! Toggleable left sidebar: a header with the folder name, then the file tree or a message.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::tab_bar::{ClickHandler, icon_button};
@@ -16,6 +16,7 @@ pub struct Sidebar {
     /// Shown when there is nothing to list. Each phrase wraps as a unit, so Japanese text
     /// breaks between phrases instead of in the middle of a word.
     empty_message: Vec<SharedString>,
+    body: Option<AnyElement>,
     on_toggle: Option<ClickHandler>,
 }
 
@@ -27,8 +28,15 @@ impl Sidebar {
         Self {
             title,
             empty_message: empty_message.into_iter().map(Into::into).collect(),
+            body: None,
             on_toggle: None,
         }
+    }
+
+    /// Shown instead of the message.
+    pub fn body(mut self, body: AnyElement) -> Self {
+        self.body = Some(body);
+        self
     }
 
     /// The header keeps the toggle at the window's top-left corner, where the tab bar
@@ -63,24 +71,34 @@ impl RenderOnce for Sidebar {
                     .when_some(self.on_toggle, |header, on_toggle| {
                         header.child(icon_button("toggle-sidebar", "≡", on_toggle))
                     })
-                    .child(div().flex_1().min_w_0().truncate().children(self.title)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .px_4()
-                    // Line up with the first line of the editor.
-                    .pt(size::EDITOR_PADDING_TOP)
-                    .flex()
-                    .flex_wrap()
-                    .content_start()
-                    .text_color(color::text_muted())
-                    .text_size(text::UI_SMALL)
-                    .children(
-                        self.empty_message
-                            .into_iter()
-                            .map(|phrase| div().whitespace_nowrap().child(phrase)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color::text_secondary())
+                            .children(self.title),
                     ),
             )
+            .map(|sidebar| match self.body {
+                Some(body) => sidebar.child(div().flex_1().min_h_0().child(body)),
+                None => sidebar.child(
+                    div()
+                        .flex_1()
+                        .px_4()
+                        // Line up with the first line of the editor.
+                        .pt(size::EDITOR_PADDING_TOP)
+                        .flex()
+                        .flex_wrap()
+                        .content_start()
+                        .text_color(color::text_muted())
+                        .text_size(text::UI_SMALL)
+                        .children(
+                            self.empty_message
+                                .into_iter()
+                                .map(|phrase| div().whitespace_nowrap().child(phrase)),
+                        ),
+                ),
+            })
     }
 }

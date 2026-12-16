@@ -104,6 +104,7 @@ impl MemorWindow {
                 .and_then(Path::parent)
                 .map(Path::to_path_buf)
                 .or_else(|| self.last_dir.clone())
+                .or_else(|| self.vault_root.clone())
                 .or_else(documents_dir)
                 .unwrap_or_default();
             let name = match &tab.path {
@@ -175,6 +176,9 @@ impl MemorWindow {
                     if tab.version == version {
                         tab.dirty = false;
                     }
+                    // A new file appears in the tree, which may also move to its folder.
+                    this.refresh_tree_folder_of(&path, cx);
+                    this.sync_tree(cx);
                     // Another tab still showing the overwritten file's old text would invite
                     // saving over the new one. Close it if that loses nothing.
                     let key = path_key(&path);

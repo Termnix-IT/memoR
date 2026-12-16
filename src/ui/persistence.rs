@@ -11,6 +11,7 @@ use crate::session::{BufferContent, SESSION_VERSION, SessionFile, Snapshot, TabR
 impl MemorWindow {
     fn snapshot(&mut self, cx: &App) -> Snapshot {
         self.session_seq += 1;
+        let vault = self.vault_root.is_some();
         let mut buffers = Vec::new();
         let tabs = self
             .tabs
@@ -48,7 +49,16 @@ impl MemorWindow {
             file: SessionFile {
                 version: SESSION_VERSION,
                 active: self.active,
-                sidebar_open: self.sidebar_open,
+                sidebar_open: if vault {
+                    self.other_sidebar_open
+                } else {
+                    self.sidebar_open
+                },
+                vault_sidebar_open: if vault {
+                    self.sidebar_open
+                } else {
+                    self.other_sidebar_open
+                },
                 tabs,
             },
             buffers,

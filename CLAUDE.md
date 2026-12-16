@@ -27,7 +27,7 @@ cargo test
 
 ## 実装の決まり
 
-- `gpui-base`の入力まわりのAPI（`Textarea`、`TextareaState`など）を呼ぶのは`src/ui/editor.rs`だけにします。`gpui-base`の版が変わったときに、直す場所を1か所にするためです。
+- `gpui-base`のAPI（`Textarea`、`TextareaState`、`Scrollbar`など）を呼ぶのは`src/ui/editor.rs`だけにします。`gpui-base`の版が変わったときに、直す場所を1か所にとどめるためです。
 - 色、フォント、寸法は`src/theme.rs`の定数を使い、UIのコードに値を直接書きません。
 - ファイルの読み書きやフォルダの走査は、描画のスレッドではなくGPUIのバックグラウンドタスクで処理します。
 - ファイルを保存するときは、同じフォルダの一時ファイルに書いてから元のファイルと置き換えます。利用者の文章を失わないことを、ほかのどの都合よりも優先します。

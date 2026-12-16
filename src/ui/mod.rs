@@ -1,17 +1,20 @@
 //! Main window: its state, actions, key bindings, notices and layout. The window's methods
-//! are split by topic into `tabs`, `files` and `persistence`.
+//! are split by topic into `tabs`, `files`, `persistence`, `tree` and `quick_open`.
 
 pub mod editor;
 mod files;
 mod persistence;
 mod platform;
 mod prompt;
+mod quick_open;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;
 mod tabs;
+mod tree;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,12 +29,15 @@ use crate::config::ConfigStatus;
 use crate::document::{LineEnding, OpenError};
 use crate::session::SessionStore;
 use crate::theme::{Theme, color, size as dims, text};
-use crate::{Boot, SessionAccess};
+use crate::workspace;
+use crate::{Boot, SessionAccess, Vault};
 use editor::Editor;
 use files::file_label;
+use quick_open::QuickOpen;
 use sidebar::Sidebar;
 use status_bar::{StatusBar, group_digits};
-use tab_bar::{TabBar, TabItem};
+use tab_bar::{Breadcrumb, TabBar, TabItem};
+use tree::Tree;
 
 const KEY_CONTEXT: &str = "MemorWindow";
 const APP_NAME: &str = "memoR";
@@ -51,11 +57,13 @@ actions!(
         PreviousTab,
         OpenFile,
         Save,
-        SaveAs
+        SaveAs,
+        QuickOpenFile
     ]
 );
 
 pub fn init(cx: &mut App) {
+    editor::init(cx);
     prompt::init(cx);
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
@@ -68,6 +76,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-o", OpenFile, context),
         KeyBinding::new("ctrl-s", Save, context),
         KeyBinding::new("ctrl-shift-s", SaveAs, context),
+        KeyBinding::new("ctrl-p", QuickOpenFile, context),
     ]);
 }
 
@@ -182,6 +191,20 @@ impl Tab {
 pub struct MemorWindow {
     focus_handle: FocusHandle,
     sidebar_open: bool,
+    /// The sidebar state saved for the other mode, written back unchanged.
+    other_sidebar_open: bool,
+    /// Vault mode's root folder; `None` in Notepad mode.
+    vault_root: Option<PathBuf>,
+    tree: Option<Tree>,
+    /// The sidebar has just opened, so the tree reads its folders again.
+    tree_stale: bool,
+    /// Numbers folder reads, so only the newest read of a folder is kept.
+    tree_reads: u64,
+    quick_open: Option<(Entity<QuickOpen>, Subscription)>,
+    /// Vault files from the last finished scan, for Ctrl+P.
+    vault_files: Option<Arc<Vec<String>>>,
+    /// Stops the scan in flight when a newer one starts.
+    vault_scan: Option<Arc<AtomicBool>>,
     tabs: Vec<Tab>,
     active: usize,
     tab_scroll: ScrollHandle,
@@ -218,6 +241,20 @@ impl MemorWindow {
             cx.observe_window_appearance(window, |_, window, _| {
                 platform::force_dark_titlebar(window)
             }),
+            // When the focused element goes away, typing goes back to the editor. A dialog
+            // opened from Ctrl+P, for one, hands focus back to the Ctrl+P field on closing,
+            // and that field is gone by then. GPUI calls this mid-draw and draws no new frame
+            // for focus moved here, so the editor would not get text input until the next
+            // redraw; moving focus after the draw schedules one.
+            cx.on_focus_lost(window, |_, window, cx| {
+                let lost = window.focused(cx);
+                cx.defer_in(window, move |this, window, cx| {
+                    // Leave focus alone if something took it in the meantime.
+                    if window.focused(cx) == lost {
+                        this.focus_active(window, cx);
+                    }
+                })
+            }),
         ];
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -251,6 +288,16 @@ impl MemorWindow {
                 ),
             ),
         };
+        let (vault_root, vault_notice): (_, Option<SharedString>) = match boot.vault {
+            Vault::Off => (None, None),
+            Vault::Ready(root) => (Some(root), None),
+            Vault::Missing => (
+                None,
+                Some("Vaultのフォルダが見つからないため、メモ帳モードで起動しました。".into()),
+            ),
+        };
+        // A broken config.toml turns Vault mode off, so at most one of these two is set.
+        let config_notice = config_notice.or(vault_notice);
         // Text that will not be restored matters more than the config, so the session
         // notice stays; a config problem is then shown for a while instead.
         let (standing_notice, config_notice) = match session_notice {
@@ -260,7 +307,16 @@ impl MemorWindow {
 
         let mut this = Self {
             focus_handle: cx.focus_handle(),
-            sidebar_open: false,
+            // Vault mode shows the tree by default; Notepad mode starts with just the text.
+            sidebar_open: vault_root.is_some(),
+            other_sidebar_open: vault_root.is_none(),
+            vault_root,
+            tree: None,
+            tree_stale: true,
+            tree_reads: 0,
+            quick_open: None,
+            vault_files: None,
+            vault_scan: None,
             tabs: Vec::new(),
             active: 0,
             tab_scroll: ScrollHandle::new(),
@@ -341,7 +397,10 @@ impl MemorWindow {
     }
 
     fn set_sidebar_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        // Files may have changed while it was closed; there is no file watching in v0.1.
+        self.tree_stale |= open && !self.sidebar_open;
         self.sidebar_open = open;
+        self.sync_tree(cx);
         // The tab bar's width changes with the sidebar.
         self.tab_scroll.scroll_to_item(self.active);
         self.schedule_session_save(cx);
@@ -388,6 +447,11 @@ impl Render for MemorWindow {
             if tab_bar::Overflow::read(&scroll, overflow.arrows) != overflow {
                 this.update(cx, |_, cx| cx.notify()).ok();
             }
+        });
+        let tree = self.sidebar_open.then(|| {
+            let title =
+                (self.tree.as_ref()).map(|tree| SharedString::from(file_label(tree.root())));
+            (title, self.tree_element(cx))
         });
         let theme = Theme::global(cx);
         let active = self.tabs.get(self.active);
@@ -457,6 +521,22 @@ impl Render for MemorWindow {
             .when(!self.sidebar_open, |bar| {
                 bar.on_toggle_sidebar(toggle_sidebar.clone())
             });
+        let sidebar = tree.map(|(title, tree)| {
+            match tree {
+                Ok(list) => Sidebar::new(title, Vec::<SharedString>::new()).body(list),
+                Err(message) => Sidebar::new(title, message.iter().copied()),
+            }
+            .on_toggle(toggle_sidebar.clone())
+        });
+        // Vault mode shows where the active file sits, or its full path when it is outside
+        // the Vault. An untitled tab has no path, so the row stays empty rather than jumping.
+        let breadcrumb = self.vault_root.as_ref().map(|root| {
+            let segments = active
+                .and_then(|tab| tab.path.as_deref())
+                .map(|path| workspace::breadcrumb(Some(root), path))
+                .unwrap_or_default();
+            Breadcrumb::new(segments.into_iter().map(SharedString::from).collect())
+        });
 
         div()
             .key_context(KEY_CONTEXT)
@@ -469,25 +549,15 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::quick_open_file))
+            .relative()
             .size_full()
             .flex()
             .bg(color::chrome_bg())
             .text_color(color::text())
             .font(theme.font.clone())
             .text_size(text::UI)
-            .when(self.sidebar_open, |root| {
-                root.child(
-                    Sidebar::new(
-                        None,
-                        [
-                            "ファイルを保存すると、",
-                            "保存先のフォルダが",
-                            "ここに表示されます。",
-                        ],
-                    )
-                    .on_toggle(toggle_sidebar.clone()),
-                )
-            })
+            .children(sidebar)
             .child(
                 div()
                     .flex_1()
@@ -496,8 +566,10 @@ impl Render for MemorWindow {
                     .flex()
                     .flex_col()
                     .child(tab_bar)
+                    .children(breadcrumb)
                     .child(div().flex_1().min_h_0().child(editor_area))
                     .child(StatusBar::new(notice, status)),
             )
+            .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
     }
 }

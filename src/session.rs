@@ -25,8 +25,17 @@ pub struct SessionFile {
     pub version: u32,
     /// Index of the selected tab.
     pub active: usize,
+    /// Whether the sidebar was open in Notepad mode.
     pub sidebar_open: bool,
+    /// Whether it was open in Vault mode. Each mode keeps its own, because Vault mode shows
+    /// the sidebar by default.
+    #[serde(default = "shown")]
+    pub vault_sidebar_open: bool,
     pub tabs: Vec<TabRecord>,
+}
+
+fn shown() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -298,6 +307,7 @@ mod tests {
                 version: SESSION_VERSION,
                 active: 0,
                 sidebar_open: true,
+                vault_sidebar_open: false,
                 tabs,
             },
             buffers: buffers
@@ -506,6 +516,22 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(store.load(), Err(LoadError::Corrupt(_))));
+    }
+
+    #[test]
+    fn a_session_from_before_vault_mode_shows_the_vault_sidebar() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(dir.path().to_path_buf())
+            .unwrap()
+            .unwrap();
+        fs::write(
+            dir.path().join(SESSION_FILE),
+            r#"{"version":1,"active":0,"sidebar_open":false,"tabs":[]}"#,
+        )
+        .unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert!(!loaded.sidebar_open);
+        assert!(loaded.vault_sidebar_open);
     }
 
     #[test]

@@ -6,11 +6,13 @@
 
 mod config;
 mod document;
+mod fuzzy;
 mod session;
 mod theme;
 mod ui;
+mod workspace;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _};
@@ -32,6 +34,39 @@ pub struct Boot {
     pub active_body: Option<TabBody>,
     /// Files named on the command line, read in order.
     pub cli_files: Vec<(PathBuf, Result<Decoded, OpenError>)>,
+    pub vault: Vault,
+}
+
+pub enum Vault {
+    /// Notepad mode.
+    Off,
+    /// Vault mode on this folder.
+    Ready(PathBuf),
+    /// Vault mode is on but `root_path` is not a folder, so the window runs in Notepad mode.
+    Missing,
+}
+
+/// The configured Vault folder, checked once at startup.
+fn find_vault(config: &config::VaultConfig) -> Vault {
+    if !config.enabled {
+        return Vault::Off;
+    }
+    match vault_root(&config.root_path) {
+        Some(root) if root.is_dir() => Vault::Ready(root),
+        _ => Vault::Missing,
+    }
+}
+
+/// A relative path would depend on where memoR was started from, so only an absolute one
+/// counts. `.`, `..` and a trailing `\` are dropped, so paths built from the root compare
+/// equal to the same files reached from a dialog or the command line.
+fn vault_root(configured: &str) -> Option<PathBuf> {
+    let root = Path::new(configured.trim());
+    if !root.is_absolute() {
+        return None;
+    }
+    let root = std::path::absolute(root).ok()?;
+    Some(root.components().collect())
 }
 
 pub enum SessionAccess {
@@ -105,6 +140,7 @@ fn load_boot(args: Vec<PathBuf>) -> Boot {
         })
         .collect();
 
+    let vault = find_vault(&config.vault);
     Boot {
         config,
         config_status,
@@ -113,6 +149,7 @@ fn load_boot(args: Vec<PathBuf>) -> Boot {
         restore_failed,
         active_body,
         cli_files,
+        vault,
     }
 }
 
@@ -125,7 +162,6 @@ fn main() {
         .collect();
 
     application().run(move |cx: &mut App| {
-        gpui_base::init(cx);
         ui::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -154,4 +190,25 @@ fn main() {
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_vault_root_is_absolute_and_tidy() {
+        // Compare the text: `Path` equality would ignore a trailing `\` by itself.
+        let root = |configured: &str| vault_root(configured).map(|p| p.into_os_string());
+        let tidy = Some(r"C:\Notes".into());
+        assert_eq!(root(r"C:\Notes"), tidy);
+        assert_eq!(root(r" C:\Notes\ "), tidy);
+        assert_eq!(root(r"C:\Notes\."), tidy);
+        assert_eq!(root(r"C:\Notes\sub\.."), tidy);
+        assert_eq!(root(r"C:/Notes/"), tidy);
+        assert_eq!(root(r"C:\"), Some(r"C:\".into()));
+        assert_eq!(root(r"Notes"), None);
+        assert_eq!(root(""), None);
+    }
 }

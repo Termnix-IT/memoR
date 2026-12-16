@@ -73,7 +73,11 @@ impl MemorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sidebar_open = file.sidebar_open;
+        (self.sidebar_open, self.other_sidebar_open) = if self.vault_root.is_some() {
+            (file.vault_sidebar_open, file.sidebar_open)
+        } else {
+            (file.sidebar_open, file.vault_sidebar_open)
+        };
         let active = file.active.min(file.tabs.len().saturating_sub(1));
         let mut active_body = active_body;
         let mut dropped = Vec::new();
@@ -188,10 +192,11 @@ impl MemorWindow {
             self.load_tab(id, window, cx);
         }
         self.focus_active(window, cx);
+        self.sync_tree(cx);
         cx.notify();
     }
 
-    fn focus_active(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn focus_active(&self, window: &mut Window, cx: &mut App) {
         match self.tabs.get(self.active).and_then(Tab::editor).cloned() {
             Some(editor) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
             // Keep key bindings working while the tab loads.
