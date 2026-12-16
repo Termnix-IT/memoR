@@ -1,0 +1,86 @@
+//! Toggleable left sidebar. Phase 1 draws the frame; the file tree arrives in Phase 3.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder,
+};
+
+use super::tab_bar::{ClickHandler, icon_button};
+use crate::theme::{color, size, text};
+
+#[derive(IntoElement)]
+pub struct Sidebar {
+    title: Option<SharedString>,
+    /// Shown when there is nothing to list. Each phrase wraps as a unit, so Japanese text
+    /// breaks between phrases instead of in the middle of a word.
+    empty_message: Vec<SharedString>,
+    on_toggle: Option<ClickHandler>,
+}
+
+impl Sidebar {
+    pub fn new(
+        title: Option<SharedString>,
+        empty_message: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) -> Self {
+        Self {
+            title,
+            empty_message: empty_message.into_iter().map(Into::into).collect(),
+            on_toggle: None,
+        }
+    }
+
+    /// The header keeps the toggle at the window's top-left corner, where the tab bar
+    /// shows it while the sidebar is closed.
+    pub fn on_toggle(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for Sidebar {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .flex_none()
+            .w(size::SIDEBAR_WIDTH)
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(color::chrome_bg())
+            .border_r_1()
+            .border_color(color::border())
+            .text_size(text::UI)
+            .child(
+                div()
+                    .flex_none()
+                    .h(size::TAB_BAR_HEIGHT)
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_color(color::text_muted())
+                    .when_some(self.on_toggle, |header, on_toggle| {
+                        header.child(icon_button("toggle-sidebar", "≡", on_toggle))
+                    })
+                    .child(div().flex_1().min_w_0().truncate().children(self.title)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .px_4()
+                    // Line up with the first line of the editor.
+                    .pt(size::EDITOR_PADDING_TOP)
+                    .flex()
+                    .flex_wrap()
+                    .content_start()
+                    .text_color(color::text_muted())
+                    .text_size(text::UI_SMALL)
+                    .children(
+                        self.empty_message
+                            .into_iter()
+                            .map(|phrase| div().whitespace_nowrap().child(phrase)),
+                    ),
+            )
+    }
+}

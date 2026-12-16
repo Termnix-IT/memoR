@@ -1,0 +1,69 @@
+//! Thin, low-contrast status bar in the bottom-right corner.
+
+use gpui::{
+    App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
+};
+
+use crate::theme::{color, size, text};
+
+#[derive(IntoElement)]
+pub struct StatusBar {
+    items: Vec<SharedString>,
+}
+
+impl StatusBar {
+    pub fn new(items: impl IntoIterator<Item = SharedString>) -> Self {
+        Self {
+            items: items.into_iter().collect(),
+        }
+    }
+}
+
+/// Formats a count with thousands separators, e.g. `12345` → `12,345`.
+pub fn group_digits(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+impl RenderOnce for StatusBar {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .flex_none()
+            .h(size::STATUS_BAR_HEIGHT)
+            .w_full()
+            .px_4()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_4()
+            .overflow_hidden()
+            .bg(color::surface_bg())
+            .text_color(color::text_muted())
+            .text_size(text::UI_SMALL)
+            .children(
+                self.items
+                    .into_iter()
+                    .map(|item| div().whitespace_nowrap().child(item)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_digits;
+
+    #[test]
+    fn groups_thousands() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1000), "1,000");
+        assert_eq!(group_digits(1234567), "1,234,567");
+    }
+}

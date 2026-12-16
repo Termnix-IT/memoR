@@ -3,6 +3,7 @@ name = "memor"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+license = "MIT OR Apache-2.0"
 description = "memoR: a quiet, fast second notepad for Windows, built with GPUI"
 publish = false
 
@@ -12,3 +13,8 @@ publish = false
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui-base = "=1.0.0"
+
+[target.'cfg(windows)'.dependencies]
+# Already in the tree through gpui; used directly to keep the native title bar dark.
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }

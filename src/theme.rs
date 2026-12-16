@@ -1,0 +1,122 @@
+//! Colors, fonts and sizes. UI code takes every visual value from here (see DESIGN.md §3).
+
+use gpui::{App, Font, FontFallbacks, Global, Pixels, Rgba, font, px, rgb, rgba};
+
+/// Palette. `CHROME_BG` is the sidebar / tab bar, `SURFACE_BG` the editor and the active tab.
+pub mod color {
+    use super::*;
+
+    pub fn chrome_bg() -> Rgba {
+        rgb(0x161616)
+    }
+    pub fn surface_bg() -> Rgba {
+        rgb(0x1E1E1E)
+    }
+    pub fn border() -> Rgba {
+        rgb(0x2A2A2A)
+    }
+    pub fn text() -> Rgba {
+        rgb(0xDCDCDC)
+    }
+    pub fn text_muted() -> Rgba {
+        rgb(0x7A7A7A)
+    }
+    /// White overlays, so hover and selection read the same on chrome and surface.
+    pub fn hover_bg() -> Rgba {
+        rgba(0xFFFFFF0F)
+    }
+    pub fn selected_bg() -> Rgba {
+        rgba(0xFFFFFF17)
+    }
+    /// Body text at 16% opacity, so selection adds no new hue.
+    pub fn selection() -> Rgba {
+        rgba(0xDCDCDC29)
+    }
+    pub fn caret() -> Rgba {
+        text()
+    }
+}
+
+/// Fixed layout sizes in logical pixels.
+pub mod size {
+    use super::*;
+
+    pub const TAB_BAR_HEIGHT: Pixels = px(36.);
+    pub const TAB_MIN_WIDTH: Pixels = px(120.);
+    pub const TAB_MAX_WIDTH: Pixels = px(200.);
+    pub const TAB_PADDING_X: Pixels = px(12.);
+    pub const STATUS_BAR_HEIGHT: Pixels = px(22.);
+    pub const SIDEBAR_WIDTH: Pixels = px(240.);
+    pub const ICON_BUTTON: Pixels = px(28.);
+    pub const EDITOR_MIN_PADDING_X: Pixels = px(32.);
+    pub const EDITOR_PADDING_TOP: Pixels = px(24.);
+    pub const WINDOW_WIDTH: Pixels = px(960.);
+    pub const WINDOW_HEIGHT: Pixels = px(680.);
+    pub const WINDOW_MIN_WIDTH: Pixels = px(480.);
+    pub const WINDOW_MIN_HEIGHT: Pixels = px(320.);
+}
+
+/// UI text sizes in logical pixels (body text lives in [`Theme`] because config can change it).
+pub mod text {
+    use super::*;
+
+    pub const UI: Pixels = px(13.);
+    pub const UI_SMALL: Pixels = px(12.);
+}
+
+/// Preferred body fonts, best first.
+pub const DEFAULT_FONT_FAMILIES: [&str; 3] = ["BIZ UDPGothic", "Noto Sans JP", "Yu Gothic UI"];
+pub const DEFAULT_FONT_SIZE: f32 = 15.0;
+pub const DEFAULT_LINE_HEIGHT: f32 = 1.65;
+pub const DEFAULT_EDITOR_MAX_WIDTH: f32 = 760.0;
+
+/// Values that depend on the machine (installed fonts) or on `config.toml`.
+#[derive(Clone, Debug)]
+pub struct Theme {
+    /// Body font: the first installed family, with the rest as glyph fallbacks.
+    pub font: Font,
+    pub font_size: Pixels,
+    /// Line height as a multiple of the font size.
+    pub line_height: f32,
+    pub editor_max_width: Pixels,
+}
+
+impl Global for Theme {}
+
+impl Theme {
+    pub fn global(cx: &App) -> &Self {
+        cx.global::<Self>()
+    }
+}
+
+/// Builds the [`Theme`] global. `families` is tried in order; families that are not
+/// installed are skipped because GPUI would otherwise fall back to its own default font.
+pub fn init(cx: &mut App, families: &[String], font_size: f32, line_height: f32, max_width: f32) {
+    let installed = cx.text_system().all_font_names();
+    // Take the platform's spelling: config may differ in case, and GPUI matches exactly.
+    let available: Vec<String> = families
+        .iter()
+        .filter_map(|family| {
+            installed
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(family))
+                .cloned()
+        })
+        .collect();
+
+    let mut body = match available.first() {
+        Some(primary) => font(primary.clone()),
+        // None of the preferred fonts exist: let the platform pick its UI font.
+        None => font(".SystemUIFont"),
+    };
+    if available.len() > 1 {
+        body.fallbacks = Some(FontFallbacks::from_fonts(available[1..].to_vec()));
+    }
+
+    cx.set_global(Theme {
+        font: body,
+        font_size: px(font_size),
+        line_height,
+        editor_max_width: px(max_width),
+    });
+}

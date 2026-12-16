@@ -1,0 +1,124 @@
+//! Centered editor column. This is the only module that calls gpui-base input APIs, so a
+//! gpui-base upgrade only has to be absorbed here (see DESIGN.md §5).
+
+use gpui::{
+    App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Styled as _,
+    Subscription, Window, div, px, relative,
+};
+use gpui_base::input::{InputEditorStyle, InputEvent, RopeExt as _, Textarea, TextareaState};
+
+use crate::theme::{Theme, color, size};
+
+/// Character and line counts shown in the status bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextStats {
+    /// Characters excluding line breaks.
+    pub chars: usize,
+    pub lines: usize,
+}
+
+pub enum EditorEvent {
+    /// The text changed; stats were recomputed.
+    Changed,
+}
+
+pub struct Editor {
+    input: Entity<TextareaState>,
+    stats: TextStats,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<EditorEvent> for Editor {}
+
+impl Editor {
+    pub fn new(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).soft_wrap(true);
+            state.set_editor_style(editor_style());
+            // Paddings sit outside the scrolled text, so only the top gets breathing room.
+            state.set_editor_paddings(Edges {
+                top: size::EDITOR_PADDING_TOP,
+                bottom: px(0.),
+                left: px(0.),
+                right: px(0.),
+            });
+            if !text.is_empty() {
+                state.set_value(text, window, cx);
+            }
+            state
+        });
+        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refresh_stats(cx);
+                cx.emit(EditorEvent::Changed);
+            }
+        });
+        let mut editor = Self {
+            input,
+            stats: TextStats::default(),
+            _subscriptions: vec![subscription],
+        };
+        editor.refresh_stats(cx);
+        editor
+    }
+
+    pub fn stats(&self) -> TextStats {
+        self.stats
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    fn refresh_stats(&mut self, cx: &App) {
+        let text = self.input.read(cx).text();
+        // Line breaks are LF inside the editor, one per line after the first.
+        let lines = text.lines_len().max(1);
+        let chars = text.len_chars().saturating_sub(lines - 1);
+        self.stats = TextStats { chars, lines };
+    }
+}
+
+fn editor_style() -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: color::text().into(),
+        muted_foreground: color::text_muted().into(),
+        background: color::surface_bg().into(),
+        border: color::border().into(),
+        selection: color::selection().into(),
+        caret: color::caret().into(),
+        ..InputEditorStyle::default()
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx);
+        let input = self.input.clone();
+        div()
+            .size_full()
+            // The margins look like part of the page, so a click there returns to the text.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                let focus = input.read(cx).focus_handle(cx);
+                if !focus.contains_focused(window, cx) {
+                    focus.focus(window, cx);
+                }
+            })
+            .flex()
+            .justify_center()
+            .px(size::EDITOR_MIN_PADDING_X)
+            .bg(color::surface_bg())
+            .text_color(color::text())
+            .font(theme.font.clone())
+            .text_size(theme.font_size)
+            .line_height(relative(theme.line_height))
+            .child(
+                div()
+                    .h_full()
+                    .w_full()
+                    .max_w(theme.editor_max_width)
+                    .child(Textarea::new(&self.input)),
+            )
+    }
+}
