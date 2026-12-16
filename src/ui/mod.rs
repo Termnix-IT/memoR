@@ -1,33 +1,77 @@
-//! Main window: layout, actions and key bindings.
+//! Main window: its state, actions, key bindings, notices and layout. The window's methods
+//! are split by topic into `tabs`, `files` and `persistence`.
 
 pub mod editor;
+mod files;
+mod persistence;
+mod platform;
+mod prompt;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;
+mod tabs;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::FluentBuilder,
-    size,
+    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Size,
+    Styled as _, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    div, prelude::FluentBuilder, size,
 };
 
+use crate::config::ConfigStatus;
+use crate::document::{LineEnding, OpenError};
+use crate::session::SessionStore;
 use crate::theme::{Theme, color, size as dims, text};
-use editor::{Editor, EditorEvent};
+use crate::{Boot, SessionAccess};
+use editor::Editor;
+use files::file_label;
 use sidebar::Sidebar;
 use status_bar::{StatusBar, group_digits};
 use tab_bar::{TabBar, TabItem};
 
 const KEY_CONTEXT: &str = "MemorWindow";
 const APP_NAME: &str = "memoR";
+const UNTITLED: &str = "無題";
+/// Typing pauses this long before the session is saved.
+const SESSION_SAVE_DELAY: Duration = Duration::from_secs(1);
+/// Transient notices in the status bar disappear after this long.
+const NOTICE_DURATION: Duration = Duration::from_secs(8);
 
-actions!(memor, [ToggleSidebar]);
+actions!(
+    memor,
+    [
+        ToggleSidebar,
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        OpenFile,
+        Save,
+        SaveAs
+    ]
+);
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("ctrl-b", ToggleSidebar, Some(KEY_CONTEXT))]);
+    prompt::init(cx);
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-b", ToggleSidebar, context),
+        KeyBinding::new("ctrl-t", NewTab, context),
+        KeyBinding::new("ctrl-n", NewTab, context),
+        KeyBinding::new("ctrl-w", CloseTab, context),
+        KeyBinding::new("ctrl-tab", NextTab, context),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
+        KeyBinding::new("ctrl-o", OpenFile, context),
+        KeyBinding::new("ctrl-s", Save, context),
+        KeyBinding::new("ctrl-shift-s", SaveAs, context),
+    ]);
 }
 
-pub fn open_main_window(cx: &mut App) {
+pub fn open_main_window(boot: Boot, cx: &mut App) {
     let bounds = Bounds::centered(None, size(dims::WINDOW_WIDTH, dims::WINDOW_HEIGHT), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -41,7 +85,7 @@ pub fn open_main_window(cx: &mut App) {
     };
     let opening = cx.open_window(options, |window, cx| {
         platform::force_dark_titlebar(window);
-        cx.new(|cx| MemorWindow::new(window, cx))
+        cx.new(|cx| MemorWindow::new(boot, window, cx))
     });
     // Without a window there is nothing to close, so quit instead of lingering invisibly.
     cx.spawn(async move |cx| {
@@ -54,32 +98,243 @@ pub fn open_main_window(cx: &mut App) {
     cx.activate(true);
 }
 
+/// One tab: a document plus the state of its editor.
+struct Tab {
+    /// Stable across sessions; names the tab's buffer file.
+    id: String,
+    path: Option<PathBuf>,
+    bom: bool,
+    line_ending: LineEnding,
+    /// Has changes that are not in the file on disk.
+    dirty: bool,
+    /// Bumped on every edit, so a save that raced with typing does not clear `dirty`.
+    version: u64,
+    body: Body,
+    /// Numbers this tab's saves in the order their text was taken.
+    save_requests: u64,
+    /// The file and save number this tab last wrote. Held while writing, so saves of one tab
+    /// run one at a time and an older save never lands after a newer one.
+    last_write: Arc<Mutex<Option<(String, u64)>>>,
+    /// Closing was asked for before the text was loaded; ask again once it is.
+    close_requested: bool,
+}
+
+enum Body {
+    Ready {
+        editor: Entity<Editor>,
+        _subscription: Subscription,
+    },
+    /// Not read yet: restored from the session and never shown in this run.
+    Unloaded {
+        from_buffer: bool,
+        cursor: usize,
+    },
+    Loading {
+        from_buffer: bool,
+        cursor: usize,
+    },
+    /// The saved text could not be read. The buffer file is left alone so it is not lost.
+    Unreadable,
+}
+
+impl Tab {
+    fn new(
+        id: String,
+        path: Option<PathBuf>,
+        bom: bool,
+        line_ending: LineEnding,
+        body: Body,
+    ) -> Self {
+        Self {
+            id,
+            path,
+            bom,
+            line_ending,
+            dirty: false,
+            version: 0,
+            body,
+            save_requests: 0,
+            last_write: Arc::default(),
+            close_requested: false,
+        }
+    }
+
+    fn title(&self) -> SharedString {
+        match self.path.as_deref().and_then(Path::file_name) {
+            Some(name) => name.to_string_lossy().into_owned().into(),
+            None => UNTITLED.into(),
+        }
+    }
+
+    fn editor(&self) -> Option<&Entity<Editor>> {
+        match &self.body {
+            Body::Ready { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
+    /// Untitled tabs and tabs with unsaved changes keep their text in the session.
+    fn has_buffer(&self) -> bool {
+        self.dirty || self.path.is_none()
+    }
+}
+
 pub struct MemorWindow {
     focus_handle: FocusHandle,
     sidebar_open: bool,
-    editor: Entity<Editor>,
+    tabs: Vec<Tab>,
+    active: usize,
+    tab_scroll: ScrollHandle,
+    soft_wrap: bool,
+    default_line_ending: LineEnding,
+    /// `None` when another memoR owns the session; this window then asks before discarding.
+    store: Option<Arc<SessionStore>>,
+    session_seq: u64,
+    pending_session_save: Option<Task<()>>,
+    /// A condition that lasts, such as a broken config.toml.
+    standing_notice: Option<SharedString>,
+    notice: Option<SharedString>,
+    notice_timer: Option<Task<()>>,
+    /// Folder for the next open or save dialog.
+    last_dir: Option<PathBuf>,
+    closing: bool,
+    closed: bool,
+    window_title: String,
+    /// Window size at the last render, to keep the active tab in view after a resize.
+    viewport: Size<Pixels>,
+    /// How the tabs overflowed at the last render, which decides the scroll arrows.
+    tab_overflow: tab_bar::Overflow,
+    next_tab_serial: u64,
+    /// Counts changes that the session should record (edits, tabs, the sidebar), so closing
+    /// can tell whether anything changed while it saved.
+    session_changes: u64,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MemorWindow {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| Editor::new("", window, cx));
-        editor.update(cx, |editor, cx| editor.focus(window, cx));
+    fn new(boot: Boot, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            cx.subscribe(&editor, |_, _, _: &EditorEvent, cx| cx.notify()),
             // GPUI repaints the title bar to follow the system theme; keep it dark.
             cx.observe_window_appearance(window, |_, window, _| {
                 platform::force_dark_titlebar(window)
             }),
         ];
-        window.set_window_title(&format!("無題 - {APP_NAME}"));
-        Self {
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.should_close(window, cx))
+                .unwrap_or(true)
+        });
+
+        let config_notice: Option<SharedString> = match &boot.config_status {
+            ConfigStatus::Invalid(_) => {
+                Some("config.tomlを読み込めなかったため、既定の設定で起動しました。".into())
+            }
+            ConfigStatus::CreateFailed(_) => {
+                Some("config.tomlを作れなかったため、既定の設定で起動しました。".into())
+            }
+            ConfigStatus::Loaded | ConfigStatus::Created => None,
+        };
+        let (store, session_notice): (_, Option<SharedString>) = match boot.session {
+            SessionAccess::Owned(store) => (Some(store), None),
+            SessionAccess::Locked => (
+                None,
+                Some(
+                    "別のmemoRが起動中のため、このウィンドウの内容は次回起動時に復元しません。"
+                        .into(),
+                ),
+            ),
+            SessionAccess::Unavailable(_) => (
+                None,
+                Some(
+                    "書きかけの内容は次回復元できないため、閉じるときに保存するか確認します。"
+                        .into(),
+                ),
+            ),
+        };
+        // Text that will not be restored matters more than the config, so the session
+        // notice stays; a config problem is then shown for a while instead.
+        let (standing_notice, config_notice) = match session_notice {
+            Some(notice) => (Some(notice), config_notice),
+            None => (config_notice, None),
+        };
+
+        let mut this = Self {
             focus_handle: cx.focus_handle(),
             sidebar_open: false,
-            editor,
+            tabs: Vec::new(),
+            active: 0,
+            tab_scroll: ScrollHandle::new(),
+            soft_wrap: boot.config.editor.soft_wrap,
+            default_line_ending: boot.config.editor.default_line_ending,
+            store,
+            session_seq: 0,
+            pending_session_save: None,
+            standing_notice,
+            notice: None,
+            notice_timer: None,
+            last_dir: None,
+            closing: false,
+            closed: false,
+            window_title: String::new(),
+            viewport: Size::default(),
+            tab_overflow: tab_bar::Overflow::default(),
+            next_tab_serial: 0,
+            session_changes: 0,
             _subscriptions: subscriptions,
+        };
+
+        if let Some(notice) = config_notice {
+            this.show_notice(notice, cx);
         }
+        if boot.restore_failed {
+            this.show_notice("前回のタブを復元できず、空の状態で起動しました。", cx);
+        }
+        if let Some(file) = boot.restored {
+            this.restore(file, boot.active_body, window, cx);
+        }
+        for (path, result) in boot.cli_files {
+            match result {
+                Ok(decoded) => this.add_file_tab(path, decoded, window, cx),
+                Err(error) => this.show_open_error(&path, &error, cx),
+            }
+        }
+        if this.tabs.is_empty() {
+            this.push_untitled(window, cx);
+        }
+        this.activate(this.active, window, cx);
+        this
     }
+
+    // ---- notices ------------------------------------------------------------------------
+
+    fn show_notice(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(message.into());
+        self.notice_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTICE_DURATION).await;
+            this.update(cx, |this, cx| {
+                this.notice = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn show_open_error(&mut self, path: &Path, error: &OpenError, cx: &mut Context<Self>) {
+        let name = file_label(path);
+        let message = match error {
+            OpenError::NotUtf8 => {
+                format!("「{name}」はUTF-8ではないため、開けませんでした。")
+            }
+            OpenError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                format!("「{name}」が見つかりませんでした。")
+            }
+            OpenError::Io(_) => format!("「{name}」を開けませんでした。"),
+        };
+        self.show_notice(message, cx);
+    }
+
+    // ---- sidebar ------------------------------------------------------------------------
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.set_sidebar_open(!self.sidebar_open, cx);
@@ -87,7 +342,22 @@ impl MemorWindow {
 
     fn set_sidebar_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.sidebar_open = open;
+        // The tab bar's width changes with the sidebar.
+        self.tab_scroll.scroll_to_item(self.active);
+        self.schedule_session_save(cx);
         cx.notify();
+    }
+
+    fn sync_window_title(&mut self, window: &mut Window) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let marker = if tab.dirty { "*" } else { "" };
+        let title = format!("{marker}{} - {APP_NAME}", tab.title());
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
     }
 }
 
@@ -98,30 +368,107 @@ impl Focusable for MemorWindow {
 }
 
 impl Render for MemorWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_window_title(window);
+        // Resizing the window, or the scroll arrows appearing, narrows the tab strip and can
+        // push the active tab out of view.
+        let viewport = window.viewport_size();
+        let overflow = tab_bar::Overflow::read(&self.tab_scroll, self.tab_overflow.arrows);
+        if viewport != self.viewport || overflow.arrows != self.tab_overflow.arrows {
+            self.viewport = viewport;
+            self.tab_scroll.scroll_to_item(self.active);
+        }
+        self.tab_overflow = overflow;
+        // The tab bar is drawn from the previous frame's layout. Once this frame is laid out,
+        // check again and draw once more if the arrows would change; otherwise they would
+        // wait for the next input.
+        let scroll = self.tab_scroll.clone();
+        let this = cx.weak_entity();
+        window.on_next_frame(move |_, cx| {
+            if tab_bar::Overflow::read(&scroll, overflow.arrows) != overflow {
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }
+        });
         let theme = Theme::global(cx);
-        let stats = self.editor.read(cx).stats();
-        let status: [SharedString; 4] = [
-            format!("{} 文字", group_digits(stats.chars)).into(),
-            format!("{} 行", group_digits(stats.lines)).into(),
-            "UTF-8".into(),
-            "CRLF".into(),
-        ];
-        let tabs = vec![TabItem {
-            title: "無題".into(),
-            dirty: false,
-        }];
+        let active = self.tabs.get(self.active);
+
+        let mut status: Vec<SharedString> = Vec::new();
+        if let Some(tab) = active {
+            if let Some(editor) = tab.editor() {
+                let stats = editor.read(cx).stats();
+                status.push(format!("{} 文字", group_digits(stats.chars)).into());
+                status.push(format!("{} 行", group_digits(stats.lines)).into());
+            }
+            status.push(if tab.bom { "UTF-8 BOM" } else { "UTF-8" }.into());
+            status.push(tab.line_ending.label().into());
+        }
+        let notice = self.notice.clone().or_else(|| self.standing_notice.clone());
+
+        let editor_area = match active.map(|tab| &tab.body) {
+            Some(Body::Ready { editor, .. }) => div().size_full().child(editor.clone()),
+            Some(Body::Unreadable) => div()
+                .size_full()
+                .bg(color::surface_bg())
+                .pt(dims::EDITOR_PADDING_TOP)
+                .flex()
+                .justify_center()
+                .text_color(color::text_muted())
+                .child("このタブの内容を読み込めませんでした。"),
+            _ => div().size_full().bg(color::surface_bg()),
+        };
+
+        let items = self
+            .tabs
+            .iter()
+            .map(|tab| TabItem {
+                title: tab.title(),
+                dirty: tab.dirty,
+            })
+            .collect();
+        let this = cx.entity();
         // Buttons update the entity directly: actions need focus inside the window,
         // which a click on bare chrome does not guarantee.
-        let this = cx.entity();
-        let toggle_sidebar = move |_: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| this.set_sidebar_open(!this.sidebar_open, cx));
+        let toggle_sidebar = {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.set_sidebar_open(!this.sidebar_open, cx));
+            }
         };
+        let tab_bar = TabBar::new(items, self.active, self.tab_scroll.clone())
+            .overflow(self.tab_overflow)
+            .on_select({
+                let this = this.clone();
+                move |index, window, cx| {
+                    this.update(cx, |this, cx| this.select_tab(index, window, cx));
+                }
+            })
+            .on_close({
+                let this = this.clone();
+                move |index, window, cx| {
+                    this.update(cx, |this, cx| this.request_close_tab(index, window, cx));
+                }
+            })
+            .on_new({
+                let this = this.clone();
+                move |window, cx| {
+                    this.update(cx, |this, cx| this.new_tab(&NewTab, window, cx));
+                }
+            })
+            .when(!self.sidebar_open, |bar| {
+                bar.on_toggle_sidebar(toggle_sidebar.clone())
+            });
 
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::close_active_tab))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::previous_tab))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::save_as))
             .size_full()
             .flex()
             .bg(color::chrome_bg())
@@ -148,47 +495,9 @@ impl Render for MemorWindow {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(TabBar::new(tabs, 0).when(!self.sidebar_open, |bar| {
-                        bar.on_toggle_sidebar(toggle_sidebar)
-                    }))
-                    .child(div().flex_1().min_h_0().child(self.editor.clone()))
-                    .child(StatusBar::new(status)),
+                    .child(tab_bar)
+                    .child(div().flex_1().min_h_0().child(editor_area))
+                    .child(StatusBar::new(notice, status)),
             )
     }
-}
-
-mod platform {
-    use gpui::Window;
-
-    /// Keeps the native title bar dark even when Windows itself uses the light theme,
-    /// so the title bar does not glare above the dark UI.
-    #[cfg(windows)]
-    pub fn force_dark_titlebar(window: &Window) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-        use windows::core::BOOL;
-
-        // `Window` has an inherent `window_handle()`, so call the trait method explicitly.
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return;
-        };
-        let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
-        let enabled = BOOL::from(true);
-        // SAFETY: `hwnd` belongs to a live GPUI window and the attribute takes a BOOL.
-        let _ = unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &enabled as *const BOOL as *const core::ffi::c_void,
-                std::mem::size_of::<BOOL>() as u32,
-            )
-        };
-    }
-
-    #[cfg(not(windows))]
-    pub fn force_dark_titlebar(_: &Window) {}
 }

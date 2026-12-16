@@ -1,0 +1,440 @@
+//! Opening, switching, loading and closing tabs.
+
+use super::files::{SaveAnswer, ask_to_save};
+use super::*;
+use crate::TabBody as BootBody;
+use crate::document::{self, Decoded};
+use crate::session::SessionFile;
+use editor::EditorEvent;
+use files::path_key;
+
+impl MemorWindow {
+    fn new_tab_id(&mut self) -> String {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or_default();
+        // A clock set back could repeat a restored tab's id.
+        loop {
+            self.next_tab_serial += 1;
+            let id = format!("{millis:x}-{:x}", self.next_tab_serial);
+            if self.index_of(&id).is_none() {
+                return id;
+            }
+        }
+    }
+
+    pub(super) fn index_of(&self, id: &str) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    pub(super) fn index_of_path(&self, path: &Path) -> Option<usize> {
+        let wanted = path_key(path);
+        self.tabs
+            .iter()
+            .position(|tab| tab.path.as_deref().map(path_key).as_deref() == Some(&wanted))
+    }
+
+    fn ready_body(
+        &mut self,
+        id: &str,
+        text: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Body {
+        let soft_wrap = self.soft_wrap;
+        let editor = cx.new(|cx| Editor::new(text, cursor, soft_wrap, window, cx));
+        let id = id.to_string();
+        let subscription = cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
+            let EditorEvent::Changed = event;
+            this.on_edited(&id, cx);
+        });
+        Body::Ready {
+            editor,
+            _subscription: subscription,
+        }
+    }
+
+    fn on_edited(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of(id) {
+            let tab = &mut self.tabs[index];
+            tab.version += 1;
+            tab.dirty = true;
+            self.schedule_session_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        file: SessionFile,
+        active_body: Option<BootBody>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_open = file.sidebar_open;
+        let active = file.active.min(file.tabs.len().saturating_sub(1));
+        let mut active_body = active_body;
+        let mut dropped = Vec::new();
+        for (index, record) in file.tabs.into_iter().enumerate() {
+            let mut tab = Tab::new(
+                record.id,
+                record.path,
+                record.bom,
+                record.line_ending,
+                Body::Unloaded {
+                    from_buffer: record.has_buffer,
+                    cursor: record.cursor,
+                },
+            );
+            tab.dirty = record.dirty;
+            if index == active {
+                match active_body.take() {
+                    Some(BootBody::Buffer(Ok(text))) => {
+                        tab.body = self.ready_body(&tab.id, &text, record.cursor, window, cx);
+                    }
+                    Some(BootBody::Buffer(Err(_))) => tab.body = Body::Unreadable,
+                    Some(BootBody::File(Ok(decoded))) => {
+                        tab.bom = decoded.bom;
+                        tab.line_ending = decoded.line_ending;
+                        tab.body =
+                            self.ready_body(&tab.id, &decoded.text, record.cursor, window, cx);
+                    }
+                    Some(BootBody::File(Err(error))) => {
+                        // A clean file tab whose file is gone or changed into something
+                        // unreadable: nothing unsaved is lost by dropping it.
+                        dropped.push((tab.path.clone().unwrap_or_default(), error));
+                        continue;
+                    }
+                    None => {}
+                }
+            }
+            self.tabs.push(tab);
+        }
+        self.active = active.min(self.tabs.len().saturating_sub(1));
+        for (path, error) in dropped {
+            self.show_open_error(&path, &error, cx);
+        }
+    }
+
+    pub(super) fn push_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.new_tab_id();
+        let body = self.ready_body(&id, "", 0, window, cx);
+        let insert_at = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        let line_ending = self.default_line_ending;
+        self.tabs
+            .insert(insert_at, Tab::new(id, None, false, line_ending, body));
+        self.active = insert_at;
+    }
+
+    /// Opens a file that was just read. Reuses the active tab if it is an empty untitled one,
+    /// the way Notepad replaces its blank document.
+    pub(super) fn add_file_tab(
+        &mut self,
+        path: PathBuf,
+        decoded: Decoded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.index_of_path(&path) {
+            self.active = index;
+            return;
+        }
+        self.last_dir = path.parent().map(Path::to_path_buf);
+        let id = self.new_tab_id();
+        let body = self.ready_body(&id, &decoded.text, 0, window, cx);
+        let tab = Tab::new(id, Some(path), decoded.bom, decoded.line_ending, body);
+        let reuse = self.tabs.get(self.active).is_some_and(|tab| {
+            tab.path.is_none()
+                && !tab.dirty
+                && tab
+                    .editor()
+                    .is_some_and(|editor| editor.read(cx).is_empty(cx))
+        });
+        if reuse {
+            self.tabs[self.active] = tab;
+        } else {
+            let insert_at = if self.tabs.is_empty() {
+                0
+            } else {
+                self.active + 1
+            };
+            self.tabs.insert(insert_at, tab);
+            self.active = insert_at;
+        }
+    }
+
+    pub(super) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        self.active = index;
+        self.tab_scroll.scroll_to_item(index);
+        if let Body::Unloaded {
+            from_buffer,
+            cursor,
+        } = tab.body
+        {
+            tab.body = Body::Loading {
+                from_buffer,
+                cursor,
+            };
+            let id = tab.id.clone();
+            self.load_tab(id, window, cx);
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        match self.tabs.get(self.active).and_then(Tab::editor).cloned() {
+            Some(editor) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
+            // Keep key bindings working while the tab loads.
+            None => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    /// Reads a restored tab's text on a background thread, the first time it is shown.
+    fn load_tab(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(&id) else {
+            return;
+        };
+        let tab = &self.tabs[index];
+        let Body::Loading {
+            from_buffer,
+            cursor,
+        } = tab.body
+        else {
+            return;
+        };
+        let store = self.store.clone();
+        let path = tab.path.clone();
+        let default_line_ending = self.default_line_ending;
+        let buffer_id = id.clone();
+        let read = cx.background_spawn(async move {
+            match (from_buffer, path) {
+                (true, _) => BootBody::Buffer(match store {
+                    Some(store) => store.read_buffer(&buffer_id),
+                    None => Err(std::io::Error::other("no session")),
+                }),
+                (false, Some(path)) => {
+                    BootBody::File(document::read_file(&path, default_line_ending))
+                }
+                (false, None) => BootBody::Buffer(Ok(String::new())),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let body = read.await;
+            this.update_in(cx, |this, window, cx| {
+                this.finish_load(&id, body, cursor, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_load(
+        &mut self,
+        id: &str,
+        body: BootBody,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        if !matches!(self.tabs[index].body, Body::Loading { .. }) {
+            return;
+        }
+        match body {
+            BootBody::Buffer(Ok(text)) => {
+                self.tabs[index].body = self.ready_body(id, &text, cursor, window, cx);
+            }
+            BootBody::Buffer(Err(_)) => self.tabs[index].body = Body::Unreadable,
+            BootBody::File(Ok(decoded)) => {
+                let body = self.ready_body(id, &decoded.text, cursor, window, cx);
+                let tab = &mut self.tabs[index];
+                tab.bom = decoded.bom;
+                tab.line_ending = decoded.line_ending;
+                tab.body = body;
+            }
+            BootBody::File(Err(error)) => {
+                // A clean file tab whose file is gone: nothing unsaved is lost by closing it.
+                let tab = self.tabs.remove(index);
+                self.show_open_error(tab.path.as_deref().unwrap_or(Path::new("")), &error, cx);
+                if self.tabs.is_empty() {
+                    self.push_untitled(window, cx);
+                    self.activate(self.active, window, cx);
+                    self.save_session_now(cx);
+                } else {
+                    self.after_tab_removed(index, window, cx);
+                }
+                return;
+            }
+        }
+        if index == self.active {
+            self.focus_active(window, cx);
+        }
+        if std::mem::take(&mut self.tabs[index].close_requested) {
+            self.request_close_tab(index, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index != self.active {
+            self.activate(index, window, cx);
+            self.schedule_session_save(cx);
+        }
+    }
+
+    pub(super) fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_untitled(window, cx);
+        self.activate(self.active, window, cx);
+        self.save_session_now(cx);
+    }
+
+    pub(super) fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.tabs.len();
+        if count > 1 {
+            self.select_tab((self.active + 1) % count, window, cx);
+        }
+    }
+
+    pub(super) fn previous_tab(
+        &mut self,
+        _: &PreviousTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.tabs.len();
+        if count > 1 {
+            self.select_tab((self.active + count - 1) % count, window, cx);
+        }
+    }
+
+    pub(super) fn close_active_tab(
+        &mut self,
+        _: &CloseTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_close_tab(self.active, window, cx);
+    }
+
+    /// Closes a tab, asking first if it has unsaved changes.
+    pub(super) fn request_close_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let (id, title) = (tab.id.clone(), tab.title());
+        if matches!(tab.body, Body::Unreadable) {
+            self.close_unreadable_tab(id, window, cx);
+            return;
+        }
+        if !tab.dirty {
+            self.remove_tab(&id, window, cx);
+            return;
+        }
+        if matches!(tab.body, Body::Unloaded { .. } | Body::Loading { .. }) {
+            // Ask once the text is loaded, so that "save" has something to write.
+            tab.close_requested = true;
+            self.activate(index, window, cx);
+            return;
+        }
+        if index != self.active {
+            self.activate(index, window, cx);
+        }
+        let ask = ask_to_save(&title, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(answer) = ask.await else {
+                return;
+            };
+            let close = match answer {
+                SaveAnswer::Save => {
+                    let Ok(saving) = this
+                        .update_in(cx, |this, window, cx| this.save_tab(&id, false, window, cx))
+                    else {
+                        return;
+                    };
+                    saving.await
+                }
+                SaveAnswer::Discard => true,
+                SaveAnswer::Cancel => false,
+            };
+            if close {
+                this.update_in(cx, |this, window, cx| {
+                    // Text typed while the file was being written is not in it; keep the tab.
+                    let edited = this
+                        .index_of(&id)
+                        .is_some_and(|index| this.tabs[index].dirty);
+                    if matches!(answer, SaveAnswer::Discard) || !edited {
+                        this.remove_tab(&id, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// A tab whose saved text could not be read has nothing to save. Its buffer file is
+    /// renamed first so that closing the tab does not delete it.
+    fn close_unreadable_tab(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self
+            .index_of(&id)
+            .map(|index| self.tabs[index].title())
+            .unwrap_or_default();
+        let Some(store) = self.store.clone() else {
+            self.remove_tab(&id, window, cx);
+            return;
+        };
+        let buffer_id = id.clone();
+        let kept = cx.background_spawn(async move { store.keep_unreadable_buffer(&buffer_id) });
+        cx.spawn_in(window, async move |this, cx| {
+            let kept = kept.await;
+            this.update_in(cx, |this, window, cx| match kept {
+                Ok(()) => this.remove_tab(&id, window, cx),
+                Err(_) => this.show_notice(format!("「{title}」を閉じられませんでした。"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn remove_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            // Closing the last tab closes the window, as in browsers. The blank tab keeps the
+            // window usable if closing is cancelled, and is what the next launch restores.
+            self.push_untitled(window, cx);
+            self.activate(self.active, window, cx);
+            self.close_window(window, cx);
+            return;
+        }
+        self.after_tab_removed(index, window, cx);
+    }
+
+    /// Selects the tab that took the removed one's place (or the new last tab).
+    fn after_tab_removed(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.activate(self.active, window, cx);
+        self.save_session_now(cx);
+    }
+}

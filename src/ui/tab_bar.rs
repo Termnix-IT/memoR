@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder, px,
 };
 
 use crate::theme::{color, size, text};
@@ -24,24 +24,50 @@ pub struct TabItem {
 pub struct TabBar {
     tabs: Vec<TabItem>,
     active: usize,
+    /// Lets the strip scroll sideways when tabs overflow, and keeps the active tab in view.
+    scroll: ScrollHandle,
     on_select: IndexHandler,
     on_close: IndexHandler,
     on_new: ClickHandler,
     /// `Some` while the sidebar is closed; when open, the sidebar header holds the toggle
     /// so the button never moves.
     on_toggle_sidebar: Option<ClickHandler>,
+    overflow: Overflow,
 }
 
 impl TabBar {
-    pub fn new(tabs: Vec<TabItem>, active: usize) -> Self {
+    pub fn new(tabs: Vec<TabItem>, active: usize, scroll: ScrollHandle) -> Self {
         Self {
             tabs,
             active,
+            scroll,
             on_select: Rc::new(|_, _, _| {}),
             on_close: Rc::new(|_, _, _| {}),
             on_new: Rc::new(|_, _| {}),
             on_toggle_sidebar: None,
+            overflow: Overflow::default(),
         }
+    }
+
+    /// How the tabs overflowed in the last layout, which decides the scroll arrows.
+    pub fn overflow(mut self, overflow: Overflow) -> Self {
+        self.overflow = overflow;
+        self
+    }
+
+    pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Rc::new(f);
+        self
+    }
+
+    pub fn on_close(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Rc::new(f);
+        self
+    }
+
+    pub fn on_new(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_new = Rc::new(f);
+        self
     }
 
     pub fn on_toggle_sidebar(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -70,12 +96,121 @@ pub(super) fn icon_button(
         .child(glyph)
 }
 
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// Scrolls the strip so the next tab hidden on `side` comes fully into view, which also
+/// lines the strip up with a tab edge.
+fn scroll_button(
+    id: &'static str,
+    glyph: &'static str,
+    scroll: &ScrollHandle,
+    side: Side,
+    enabled: bool,
+) -> impl IntoElement {
+    if !enabled {
+        return div()
+            .flex_none()
+            .size(size::ICON_BUTTON)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(color::text_disabled())
+            .child(glyph)
+            .into_any_element();
+    }
+    let scroll = scroll.clone();
+    div()
+        .flex_none()
+        .child(icon_button(
+            id,
+            glyph,
+            Rc::new(move |window: &mut Window, _: &mut App| {
+                let strip = scroll.bounds();
+                // Child bounds are laid out unscrolled; add the offset to get where they show.
+                let offset = scroll.offset().x;
+                let count = scroll.children_count();
+                let target = match side {
+                    Side::Left => (0..count).rev().find(|&ix| {
+                        scroll
+                            .bounds_for_item(ix)
+                            .is_some_and(|item| item.left() + offset < strip.left() - px(0.5))
+                    }),
+                    Side::Right => (0..count).find(|&ix| {
+                        scroll
+                            .bounds_for_item(ix)
+                            .is_some_and(|item| item.right() + offset > strip.right() + px(0.5))
+                    }),
+                };
+                if let Some(ix) = target {
+                    scroll.scroll_to_item(ix);
+                    window.refresh();
+                }
+            }),
+        ))
+        .into_any_element()
+}
+
+/// Where the tabs stood against the strip in the last layout.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Overflow {
+    /// The tabs do not fit even without the scroll arrows, so the arrows are shown.
+    pub arrows: bool,
+    pub hidden_left: bool,
+    pub hidden_right: bool,
+}
+
+impl Overflow {
+    /// `arrows` says whether that layout had the arrows. They take width from the strip, so
+    /// it is added back; otherwise the arrows would stay after the tabs fit again.
+    pub fn read(scroll: &ScrollHandle, arrows: bool) -> Self {
+        let offset = scroll.offset().x;
+        let max_offset = scroll.max_offset().x;
+        let arrows_width = if arrows {
+            size::ICON_BUTTON * 2.
+        } else {
+            px(0.)
+        };
+        Self {
+            arrows: max_offset - arrows_width > px(0.5),
+            hidden_left: offset < px(-0.5),
+            hidden_right: -offset < max_offset - px(0.5),
+        }
+    }
+}
+
 impl RenderOnce for TabBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        // While the tabs overflow, arrows sit on both sides of the strip; an arrow with no
+        // hidden tab on its side is dimmed, so the strip keeps its width as it scrolls. The
+        // mouse wheel also scrolls the strip.
+        let Overflow {
+            arrows,
+            hidden_left,
+            hidden_right,
+        } = self.overflow;
+        let scroll_left = scroll_button(
+            "scroll-tabs-left",
+            "‹",
+            &self.scroll,
+            Side::Left,
+            hidden_left,
+        );
+        let scroll_right = scroll_button(
+            "scroll-tabs-right",
+            "›",
+            &self.scroll,
+            Side::Right,
+            hidden_right,
+        );
         let tabs = self.tabs.into_iter().enumerate().map(|(index, tab)| {
             let active = index == self.active;
             let on_select = self.on_select.clone();
             let on_close = self.on_close.clone();
+            let on_middle_close = self.on_close.clone();
             let group = SharedString::from(format!("tab-{index}"));
             div()
                 .id(("tab", index))
@@ -97,6 +232,11 @@ impl RenderOnce for TabBar {
                         .hover(|style| style.bg(color::hover_bg()))
                 })
                 .on_click(move |_: &ClickEvent, window, cx| on_select(index, window, cx))
+                // Middle click closes, as in browsers and Windows Notepad.
+                .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_middle_close(index, window, cx);
+                })
                 .child(div().flex_1().min_w_0().truncate().child(tab.title))
                 .child(
                     // Close button. A clean active tab always shows it; otherwise it appears on
@@ -134,7 +274,7 @@ impl RenderOnce for TabBar {
                                     .absolute()
                                     .size_1p5()
                                     .rounded_full()
-                                    .bg(color::text_muted())
+                                    .bg(color::text())
                                     .group_hover(group, |s| s.invisible()),
                             )
                         }),
@@ -156,15 +296,19 @@ impl RenderOnce for TabBar {
                     on_toggle,
                 )))
             })
+            .when(arrows, |bar| bar.child(scroll_left))
             .child(
                 div()
+                    .id("tab-strip")
                     .h_full()
                     .min_w_0()
                     .flex()
                     .items_end()
-                    .overflow_hidden()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.scroll)
                     .children(tabs),
             )
+            .when(arrows, |bar| bar.child(scroll_right))
             .child(
                 div()
                     .flex_none()

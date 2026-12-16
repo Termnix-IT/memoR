@@ -1,0 +1,214 @@
+//! Saving the session in the background, and closing the window without losing text.
+
+use std::collections::HashMap;
+
+use gpui::{PromptButton, PromptLevel};
+
+use super::files::{SaveAnswer, ask_to_save};
+use super::*;
+use crate::session::{BufferContent, SESSION_VERSION, SessionFile, Snapshot, TabRecord};
+
+impl MemorWindow {
+    fn snapshot(&mut self, cx: &App) -> Snapshot {
+        self.session_seq += 1;
+        let mut buffers = Vec::new();
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let (cursor, content) = match &tab.body {
+                    Body::Ready { editor, .. } => {
+                        let editor = editor.read(cx);
+                        let content = tab
+                            .has_buffer()
+                            .then(|| BufferContent::Text(editor.text(cx)));
+                        (editor.cursor(cx), content)
+                    }
+                    Body::Unloaded { cursor, .. } | Body::Loading { cursor, .. } => {
+                        (*cursor, tab.has_buffer().then_some(BufferContent::Keep))
+                    }
+                    Body::Unreadable => (0, Some(BufferContent::Keep)),
+                };
+                if let Some(content) = content {
+                    buffers.push((tab.id.clone(), content));
+                }
+                TabRecord {
+                    id: tab.id.clone(),
+                    path: tab.path.clone(),
+                    dirty: tab.dirty,
+                    has_buffer: tab.has_buffer() || matches!(tab.body, Body::Unreadable),
+                    bom: tab.bom,
+                    line_ending: tab.line_ending,
+                    cursor,
+                }
+            })
+            .collect();
+        Snapshot {
+            seq: self.session_seq,
+            file: SessionFile {
+                version: SESSION_VERSION,
+                active: self.active,
+                sidebar_open: self.sidebar_open,
+                tabs,
+            },
+            buffers,
+        }
+    }
+
+    pub(super) fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
+        self.session_changes += 1;
+        if self.store.is_none() || self.closing {
+            return;
+        }
+        self.pending_session_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SESSION_SAVE_DELAY).await;
+            this.update(cx, |this, cx| this.save_session_now(cx)).ok();
+        }));
+    }
+
+    pub(super) fn save_session_now(&mut self, cx: &mut Context<Self>) {
+        self.session_changes += 1;
+        if self.closing {
+            return;
+        }
+        let saving = self.write_session(cx);
+        cx.spawn(async move |this, cx| {
+            if let Some(Err(_)) = saving.await {
+                this.update(cx, |this, cx| {
+                    this.show_notice("書きかけの内容を一時保存できませんでした。", cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Writes a snapshot on a background thread. Resolves to `None` without a session.
+    fn write_session(&mut self, cx: &mut Context<Self>) -> Task<Option<std::io::Result<()>>> {
+        self.pending_session_save = None;
+        let Some(store) = self.store.clone() else {
+            return Task::ready(None);
+        };
+        let snapshot = self.snapshot(cx);
+        cx.background_spawn(async move { Some(store.save(snapshot)) })
+    }
+
+    pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closed {
+            return true;
+        }
+        self.close_window(window, cx);
+        false
+    }
+
+    /// Saves the session (or, without one, asks about each unsaved tab), then closes.
+    pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        if self.store.is_some() {
+            self.closing = true;
+            cx.spawn_in(window, async move |this, cx| {
+                let close = loop {
+                    let Ok((saving, changes)) = this.update(cx, |this, cx| {
+                        (this.write_session(cx), this.session_changes)
+                    }) else {
+                        return;
+                    };
+                    if let Some(Err(_)) = saving.await {
+                        let answer = cx.prompt(
+                            PromptLevel::Critical,
+                            "書きかけの内容を一時保存できませんでした。",
+                            Some("このまま閉じると、保存していない変更が失われます。"),
+                            &[
+                                PromptButton::Cancel("閉じない".into()),
+                                PromptButton::Other("閉じる".into()),
+                            ],
+                        );
+                        break answer.await == Ok(1);
+                    }
+                    // Write again if anything changed while the session was being written.
+                    match this.update(cx, |this, _| this.session_changes == changes) {
+                        Ok(true) => break true,
+                        Ok(false) => continue,
+                        Err(_) => return,
+                    }
+                };
+                this.update_in(cx, |this, window, cx| {
+                    this.closing = false;
+                    if close {
+                        this.closed = true;
+                        window.remove_window();
+                    } else {
+                        this.schedule_session_save(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.closing = true;
+            cx.spawn_in(window, async move |this, cx| {
+                let close = Self::confirm_unsaved_tabs(this.clone(), cx).await;
+                this.update_in(cx, |this, window, _| {
+                    this.closing = false;
+                    if close {
+                        this.closed = true;
+                        window.remove_window();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Asks about each tab with unsaved changes. Resolves to `false` if the user cancels.
+    /// A tab edited after it was asked about (while saving, say) is asked about again.
+    async fn confirm_unsaved_tabs(
+        this: gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncWindowContext,
+    ) -> bool {
+        // Tabs the user chose not to save, with the version they were asked about.
+        let mut discarded: HashMap<String, u64> = HashMap::new();
+        loop {
+            let Ok(next) = this.update(cx, |this, _| {
+                this.tabs
+                    .iter()
+                    .find(|tab| tab.dirty && discarded.get(&tab.id) != Some(&tab.version))
+                    .map(|tab| (tab.id.clone(), tab.version))
+            }) else {
+                return true;
+            };
+            let Some((id, version)) = next else {
+                return true;
+            };
+            let Ok(ask) = this.update_in(cx, |this, window, cx| {
+                let index = this.index_of(&id)?;
+                this.activate(index, window, cx);
+                Some(ask_to_save(&this.tabs[index].title(), window, cx))
+            }) else {
+                return true;
+            };
+            let Some(ask) = ask else {
+                continue;
+            };
+            match ask.await {
+                Ok(SaveAnswer::Save) => {
+                    let Ok(saving) = this
+                        .update_in(cx, |this, window, cx| this.save_tab(&id, false, window, cx))
+                    else {
+                        return true;
+                    };
+                    if !saving.await {
+                        return false;
+                    }
+                }
+                Ok(SaveAnswer::Discard) => {
+                    discarded.insert(id, version);
+                }
+                Ok(SaveAnswer::Cancel) | Err(_) => return false,
+            }
+        }
+    }
+}

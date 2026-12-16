@@ -1,4 +1,4 @@
-//! Thin, low-contrast status bar in the bottom-right corner.
+//! Thin status bar: an optional notice on the left, low-contrast counts on the right.
 
 use gpui::{
     App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
@@ -8,12 +8,18 @@ use crate::theme::{color, size, text};
 
 #[derive(IntoElement)]
 pub struct StatusBar {
+    /// A short message on the left, such as a file that could not be opened.
+    notice: Option<SharedString>,
     items: Vec<SharedString>,
 }
 
 impl StatusBar {
-    pub fn new(items: impl IntoIterator<Item = SharedString>) -> Self {
+    pub fn new(
+        notice: Option<SharedString>,
+        items: impl IntoIterator<Item = SharedString>,
+    ) -> Self {
         Self {
+            notice,
             items: items.into_iter().collect(),
         }
     }
@@ -41,12 +47,20 @@ impl RenderOnce for StatusBar {
             .px_4()
             .flex()
             .items_center()
-            .justify_end()
             .gap_4()
             .overflow_hidden()
             .bg(color::surface_bg())
             .text_color(color::text_muted())
             .text_size(text::UI_SMALL)
+            // Notices use the body text color so they stand apart from the passive counts.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color::text())
+                    .children(self.notice),
+            )
             .children(
                 self.items
                     .into_iter()

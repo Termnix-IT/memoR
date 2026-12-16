@@ -1,34 +1,156 @@
-//! memoR entry point. See DESIGN.md for the overall design.
+//! memoR entry point: reads the command line, loads config and session off the UI thread,
+//! then opens the window. See DESIGN.md for the overall design.
 
 // Release builds are GUI-only; debug builds keep the console for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod config;
+mod document;
+mod session;
 mod theme;
 mod ui;
 
-use gpui::App;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::{App, AppContext as _};
 use gpui_platform::application;
 
+use config::{Config, ConfigStatus};
+use document::{Decoded, OpenError};
+use session::{LoadError, SessionFile, SessionStore};
+
+/// Everything read before the first frame. Built on a background thread.
+pub struct Boot {
+    pub config: Config,
+    pub config_status: ConfigStatus,
+    pub session: SessionAccess,
+    pub restored: Option<SessionFile>,
+    /// The last session could not be restored; the window starts empty.
+    pub restore_failed: bool,
+    /// Body of the tab that was active last time; the other tabs load when shown.
+    pub active_body: Option<TabBody>,
+    /// Files named on the command line, read in order.
+    pub cli_files: Vec<(PathBuf, Result<Decoded, OpenError>)>,
+}
+
+pub enum SessionAccess {
+    /// This process owns the session and saves to it.
+    Owned(Arc<SessionStore>),
+    /// Another memoR holds the session lock.
+    Locked,
+    /// The session folder could not be used.
+    Unavailable(std::io::Error),
+}
+
+pub enum TabBody {
+    /// Text saved in the session (untitled or unsaved tabs).
+    Buffer(std::io::Result<String>),
+    /// A clean file tab, read again from disk.
+    File(Result<Decoded, OpenError>),
+}
+
+fn load_boot(args: Vec<PathBuf>) -> Boot {
+    let (config, config_status) = config::load_or_create();
+    let default_line_ending = config.editor.default_line_ending;
+
+    let mut session = match SessionStore::default_dir() {
+        None => SessionAccess::Unavailable(std::io::Error::other("LOCALAPPDATA is not set")),
+        Some(dir) => match SessionStore::open(dir) {
+            Ok(Some(store)) => SessionAccess::Owned(Arc::new(store)),
+            Ok(None) => SessionAccess::Locked,
+            Err(error) => SessionAccess::Unavailable(error),
+        },
+    };
+
+    let (mut restored, mut restore_failed, mut unreadable) = (None, false, None);
+    if let SessionAccess::Owned(store) = &session {
+        match store.load() {
+            Ok(file) => restored = file,
+            // The broken file and its buffers were set aside, so starting empty loses nothing.
+            Err(LoadError::Corrupt(_)) => restore_failed = true,
+            // The old session may be intact but out of reach for now (a lock, permissions, or
+            // a set-aside that failed). A new save would clean up its buffers, so this window
+            // runs without a session and leaves the old one alone.
+            Err(LoadError::Io(error)) => {
+                restore_failed = true;
+                unreadable = Some(error);
+            }
+        }
+    }
+    if let Some(error) = unreadable {
+        session = SessionAccess::Unavailable(error);
+    }
+    let mut active_body = None;
+    if let SessionAccess::Owned(store) = &session
+        && let Some(record) = restored.as_ref().and_then(|file| {
+            file.tabs
+                .get(file.active.min(file.tabs.len().saturating_sub(1)))
+        })
+    {
+        active_body = Some(if record.has_buffer {
+            TabBody::Buffer(store.read_buffer(&record.id))
+        } else if let Some(path) = &record.path {
+            TabBody::File(document::read_file(path, default_line_ending))
+        } else {
+            TabBody::Buffer(Ok(String::new()))
+        });
+    }
+
+    let cli_files = args
+        .into_iter()
+        .map(|path| {
+            let result = document::read_file(&path, default_line_ending);
+            (path, result)
+        })
+        .collect();
+
+    Boot {
+        config,
+        config_status,
+        session,
+        restored,
+        restore_failed,
+        active_body,
+        cli_files,
+    }
+}
+
 fn main() {
-    application().run(|cx: &mut App| {
+    // Relative paths are resolved now, while the working directory is the caller's.
+    let args: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .map(|path| std::path::absolute(&path).unwrap_or(path))
+        .collect();
+
+    application().run(move |cx: &mut App| {
         gpui_base::init(cx);
-        let families: Vec<String> = theme::DEFAULT_FONT_FAMILIES
-            .iter()
-            .map(|family| family.to_string())
-            .collect();
-        theme::init(
-            cx,
-            &families,
-            theme::DEFAULT_FONT_SIZE,
-            theme::DEFAULT_LINE_HEIGHT,
-            theme::DEFAULT_EDITOR_MAX_WIDTH,
-        );
         ui::init(cx);
-        ui::open_main_window(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
+        })
+        .detach();
+
+        cx.spawn(async move |cx| {
+            let boot = cx.background_spawn(async move { load_boot(args) }).await;
+            cx.update(|cx| {
+                let appearance = &boot.config.appearance;
+                let families: Vec<String> = std::iter::once(appearance.font_family.clone())
+                    .chain(appearance.font_fallbacks.iter().cloned())
+                    .chain(theme::DEFAULT_FONT_FAMILIES.iter().map(|f| f.to_string()))
+                    .collect();
+                theme::init(
+                    cx,
+                    &families,
+                    appearance.font_size,
+                    appearance.line_height,
+                    appearance.editor_max_width,
+                );
+                ui::open_main_window(boot, cx);
+            });
         })
         .detach();
     });

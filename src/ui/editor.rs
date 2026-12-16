@@ -32,9 +32,16 @@ pub struct Editor {
 impl EventEmitter<EditorEvent> for Editor {}
 
 impl Editor {
-    pub fn new(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `text` uses LF line breaks; `cursor` is a UTF-8 byte offset into it.
+    pub fn new(
+        text: &str,
+        cursor: usize,
+        soft_wrap: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx).soft_wrap(true);
+            let mut state = TextareaState::new(window, cx).soft_wrap(soft_wrap);
             state.set_editor_style(editor_style());
             // Paddings sit outside the scrolled text, so only the top gets breathing room.
             state.set_editor_paddings(Edges {
@@ -54,6 +61,18 @@ impl Editor {
                 cx.emit(EditorEvent::Changed);
             }
         });
+        // The file may have changed since the cursor was saved, so keep it inside the text.
+        let cursor = text.floor_char_boundary(cursor);
+        if cursor > 0 {
+            // Scrolling to the caret needs a laid-out frame, so restore it after the first one.
+            let input = input.clone();
+            window.on_next_frame(move |window, cx| {
+                input.update(cx, |state, cx| {
+                    let position = state.text().offset_to_position(cursor);
+                    state.set_cursor_position(position, window, cx);
+                });
+            });
+        }
         let mut editor = Self {
             input,
             stats: TextStats::default(),
@@ -61,6 +80,20 @@ impl Editor {
         };
         editor.refresh_stats(cx);
         editor
+    }
+
+    /// The whole text with LF line breaks. Copies the buffer, so call it only when saving.
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).text().to_string()
+    }
+
+    /// UTF-8 byte offset of the caret.
+    pub fn cursor(&self, cx: &App) -> usize {
+        self.input.read(cx).cursor()
+    }
+
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.input.read(cx).text().len() == 0
     }
 
     pub fn stats(&self) -> TextStats {

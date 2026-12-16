@@ -21,6 +21,10 @@ pub mod color {
     pub fn text_muted() -> Rgba {
         rgb(0x7A7A7A)
     }
+    /// A control with nothing to do right now, such as a scroll arrow at the end.
+    pub fn text_disabled() -> Rgba {
+        rgb(0x444444)
+    }
     /// White overlays, so hover and selection read the same on chrome and surface.
     pub fn hover_bg() -> Rgba {
         rgba(0xFFFFFF0F)
@@ -34,6 +38,10 @@ pub mod color {
     }
     pub fn caret() -> Rgba {
         text()
+    }
+    /// Dims the window behind a confirmation dialog.
+    pub fn scrim() -> Rgba {
+        rgba(0x0000008C)
     }
 }
 
@@ -54,6 +62,12 @@ pub mod size {
     pub const WINDOW_HEIGHT: Pixels = px(680.);
     pub const WINDOW_MIN_WIDTH: Pixels = px(480.);
     pub const WINDOW_MIN_HEIGHT: Pixels = px(320.);
+    pub const DIALOG_WIDTH: Pixels = px(360.);
+    pub const DIALOG_PADDING: Pixels = px(20.);
+    pub const DIALOG_RADIUS: Pixels = px(8.);
+    pub const BUTTON_HEIGHT: Pixels = px(28.);
+    pub const BUTTON_PADDING_X: Pixels = px(14.);
+    pub const BUTTON_RADIUS: Pixels = px(4.);
 }
 
 /// UI text sizes in logical pixels (body text lives in [`Theme`] because config can change it).
@@ -61,14 +75,12 @@ pub mod text {
     use super::*;
 
     pub const UI: Pixels = px(13.);
+    pub const DIALOG_MESSAGE: Pixels = px(14.);
     pub const UI_SMALL: Pixels = px(12.);
 }
 
 /// Preferred body fonts, best first.
 pub const DEFAULT_FONT_FAMILIES: [&str; 3] = ["BIZ UDPGothic", "Noto Sans JP", "Yu Gothic UI"];
-pub const DEFAULT_FONT_SIZE: f32 = 15.0;
-pub const DEFAULT_LINE_HEIGHT: f32 = 1.65;
-pub const DEFAULT_EDITOR_MAX_WIDTH: f32 = 760.0;
 
 /// Values that depend on the machine (installed fonts) or on `config.toml`.
 #[derive(Clone, Debug)]
@@ -102,7 +114,12 @@ pub fn init(cx: &mut App, families: &[String], font_size: f32, line_height: f32,
                 .find(|name| name.eq_ignore_ascii_case(family))
                 .cloned()
         })
-        .collect();
+        .fold(Vec::new(), |mut unique, family| {
+            if !unique.contains(&family) {
+                unique.push(family);
+            }
+            unique
+        });
 
     let mut body = match available.first() {
         Some(primary) => font(primary.clone()),
