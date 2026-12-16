@@ -1,0 +1,6 @@
+# gpui 0.3 tracks the latest stable Rust (gpui-macros 0.3.0 uses str::trim_prefix, still unstable on 1.95).
+# Pinned so every machine builds memoR with the same compiler; bump together with gpui.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

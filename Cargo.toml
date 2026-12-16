@@ -1,0 +1,14 @@
+[package]
+name = "memor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "memoR: a quiet, fast second notepad for Windows, built with GPUI"
+publish = false
+
+[dependencies]
+# gpui is pre-1.0 and gpui-base pins gpui =0.3.0, so all three are pinned exactly
+# and upgraded together. See DESIGN.md "技術構成".
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui-base = "=1.0.0"
