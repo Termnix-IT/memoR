@@ -1,0 +1,99 @@
+//! The SVG icons, built into the executable so that memor.exe needs no files beside it.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, SharedString};
+
+/// Paths to pass to `svg().path(...)`.
+pub mod icon {
+    pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
+    pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
+    pub const FILE_MARKDOWN: &str = "icons/file-markdown.svg";
+    pub const FILE_TEXT: &str = "icons/file-text.svg";
+    pub const FOLDER: &str = "icons/folder.svg";
+    pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
+    pub const SEARCH: &str = "icons/search.svg";
+    pub const SIDEBAR_TOGGLE: &str = "icons/sidebar-toggle.svg";
+    pub const TAB_ADD: &str = "icons/tab-add.svg";
+    pub const TAB_CLOSE: &str = "icons/tab-close.svg";
+    pub const VAULT: &str = "icons/vault.svg";
+}
+
+macro_rules! files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_bytes!(concat!("../assets/", $path)))),*]
+    };
+}
+
+const FILES: &[(&str, &[u8])] = files![
+    "icons/chevron-down.svg",
+    "icons/chevron-right.svg",
+    "icons/file-markdown.svg",
+    "icons/file-text.svg",
+    "icons/folder.svg",
+    "icons/folder-open.svg",
+    "icons/search.svg",
+    "icons/sidebar-toggle.svg",
+    "icons/tab-add.svg",
+    "icons/tab-close.svg",
+    "icons/vault.svg",
+];
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(FILES
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        // Match whole folder names, so "icon" does not list "icons/...".
+        let folder = path.trim_end_matches('/');
+        Ok(FILES
+            .iter()
+            .filter(|(name, _)| {
+                folder.is_empty()
+                    || name
+                        .strip_prefix(folder)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+            .map(|(name, _)| SharedString::from(*name))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_is_built_in() {
+        for path in [
+            icon::CHEVRON_DOWN,
+            icon::CHEVRON_RIGHT,
+            icon::FILE_MARKDOWN,
+            icon::FILE_TEXT,
+            icon::FOLDER,
+            icon::FOLDER_OPEN,
+            icon::SEARCH,
+            icon::SIDEBAR_TOGGLE,
+            icon::TAB_ADD,
+            icon::TAB_CLOSE,
+            icon::VAULT,
+        ] {
+            let bytes = Assets.load(path).unwrap().expect(path);
+            assert!(bytes.starts_with(b"<svg"), "{path}");
+        }
+        assert!(Assets.load("icons/missing.svg").unwrap().is_none());
+    }
+
+    #[test]
+    fn listing_matches_whole_folder_names() {
+        assert_eq!(Assets.list("icons").unwrap().len(), FILES.len());
+        assert_eq!(Assets.list("icons/").unwrap().len(), FILES.len());
+        assert!(Assets.list("icon").unwrap().is_empty());
+    }
+}

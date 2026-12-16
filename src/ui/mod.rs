@@ -19,10 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Size,
-    Styled as _, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
-    div, prelude::FluentBuilder, size,
+    App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render,
+    ScrollHandle, SharedString, Size, Styled as _, Subscription, Svg, Task, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, actions, div, prelude::FluentBuilder, size, svg,
 };
 
 use crate::config::ConfigStatus;
@@ -61,6 +61,12 @@ actions!(
         QuickOpenFile
     ]
 );
+
+/// One of the built-in SVG icons (see `assets.rs`). An icon takes no color from its parent,
+/// so give it a `text_color`.
+fn icon(path: &'static str, size: Pixels) -> Svg {
+    svg().path(path).flex_none().size(size)
+}
 
 pub fn init(cx: &mut App) {
     editor::init(cx);
@@ -385,6 +391,7 @@ impl MemorWindow {
             OpenError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 format!("「{name}」が見つかりませんでした。")
             }
+            OpenError::Folder => format!("「{name}」はフォルダのため、開けませんでした。"),
             OpenError::Io(_) => format!("「{name}」を開けませんでした。"),
         };
         self.show_notice(message, cx);
@@ -521,11 +528,13 @@ impl Render for MemorWindow {
             .when(!self.sidebar_open, |bar| {
                 bar.on_toggle_sidebar(toggle_sidebar.clone())
             });
+        let vault = self.vault_root.is_some();
         let sidebar = tree.map(|(title, tree)| {
             match tree {
                 Ok(list) => Sidebar::new(title, Vec::<SharedString>::new()).body(list),
                 Err(message) => Sidebar::new(title, message.iter().copied()),
             }
+            .vault(vault)
             .on_toggle(toggle_sidebar.clone())
         });
         // Vault mode shows where the active file sits, or its full path when it is outside
@@ -550,6 +559,10 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::quick_open_file))
+            // Files dropped anywhere on the window open in tabs, in the order given.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.open_paths(paths.paths().to_vec(), window, cx);
+            }))
             .relative()
             .size_full()
             .flex()

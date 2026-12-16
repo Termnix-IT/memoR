@@ -1,6 +1,6 @@
 //! Colors, fonts and sizes. UI code takes every visual value from here (see DESIGN.md §3).
 
-use gpui::{App, Font, FontFallbacks, Global, Pixels, Rgba, font, px, rgb, rgba};
+use gpui::{App, Font, FontFallbacks, FontWeight, Global, Pixels, Rgba, font, px, rgb, rgba};
 
 /// Palette. `CHROME_BG` is the sidebar / tab bar, `SURFACE_BG` the editor and the active tab.
 pub mod color {
@@ -27,7 +27,7 @@ pub mod color {
     }
     /// A control with nothing to do right now, such as a scroll arrow at the end.
     pub fn text_disabled() -> Rgba {
-        rgb(0x444444)
+        rgb(0x555555)
     }
     /// White overlays, so hover and selection read the same on chrome and surface.
     pub fn hover_bg() -> Rgba {
@@ -50,6 +50,10 @@ pub mod color {
     pub fn caret() -> Rgba {
         text()
     }
+    /// The `#` of a Markdown heading, quieter than the heading text after it.
+    pub fn heading_marker() -> Rgba {
+        text_muted()
+    }
     /// Dims the window behind a confirmation dialog or the Ctrl+P box, so either stands
     /// apart without a shadow.
     pub fn scrim() -> Rgba {
@@ -68,6 +72,12 @@ pub mod size {
     pub const STATUS_BAR_HEIGHT: Pixels = px(22.);
     pub const SIDEBAR_WIDTH: Pixels = px(240.);
     pub const ICON_BUTTON: Pixels = px(28.);
+    /// The width of a `border_*_1()` line, for layout math around one.
+    pub const BORDER: Pixels = px(1.);
+    /// UI icons, drawn at the size they were designed for so their 1px lines stay sharp.
+    pub const ICON: Pixels = px(16.);
+    /// The close icon, smaller so it sits quietly inside the tab.
+    pub const TAB_CLOSE_ICON: Pixels = px(12.);
     pub const EDITOR_MIN_PADDING_X: Pixels = px(32.);
     pub const EDITOR_PADDING_TOP: Pixels = px(24.);
     pub const WINDOW_WIDTH: Pixels = px(960.);
@@ -82,8 +92,10 @@ pub mod size {
     pub const BUTTON_RADIUS: Pixels = px(4.);
     pub const BREADCRUMB_HEIGHT: Pixels = px(28.);
     pub const TREE_ROW_HEIGHT: Pixels = px(26.);
-    /// Indent per folder level in the tree, and the width of the folder arrow.
+    /// Indent per folder level in the tree.
     pub const TREE_INDENT: Pixels = px(14.);
+    /// Space between a tree row's icon and its name.
+    pub const TREE_ICON_GAP: Pixels = px(6.);
     pub const TREE_PADDING_X: Pixels = px(10.);
     /// Space between the sidebar header and the first row of the tree.
     pub const TREE_PADDING_TOP: Pixels = px(4.);
@@ -106,6 +118,8 @@ pub mod text {
     pub const UI: Pixels = px(13.);
     pub const DIALOG_MESSAGE: Pixels = px(14.);
     pub const UI_SMALL: Pixels = px(12.);
+    /// Markdown heading text in the editor; same size and color as the body, only heavier.
+    pub const HEADING_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 }
 
 /// Preferred body fonts, best first.

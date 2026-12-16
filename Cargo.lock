@@ -2917,6 +2917,7 @@ dependencies = [
 name = "memor"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "gpui",
  "gpui-base",
  "gpui_platform",

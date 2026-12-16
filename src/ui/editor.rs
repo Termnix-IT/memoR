@@ -3,17 +3,19 @@
 //! (see DESIGN.md §5).
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, px, relative, transparent_black,
+    AnyElement, App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Render, Styled as _, Subscription, UniformListScrollHandle, Window, div, px, relative,
+    transparent_black,
 };
 use gpui_base::input::{
     Escape, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp, RopeExt as _,
-    Textarea, TextareaState,
+    TextDecoration, Textarea, TextareaState,
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 
-use crate::theme::{Theme, color, size};
+use crate::markdown;
+use crate::theme::{Theme, color, size, text};
 
 /// Sets up gpui-base. Its scrollbars, the editor's included, get a transparent track and a
 /// thumb in memoR's colors; gpui-base's own thumb is nearly invisible on the dark chrome.
@@ -33,6 +35,11 @@ pub fn init(cx: &mut App) {
     );
 }
 
+/// Markdown files larger than this many bytes get no heading highlights.
+const HEADING_SCAN_LIMIT: usize = 2 * 1024 * 1024;
+/// Nor do files with more headings than this.
+const HEADING_COUNT_LIMIT: usize = 10_000;
+
 /// Character and line counts shown in the status bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextStats {
@@ -49,17 +56,23 @@ pub enum EditorEvent {
 pub struct Editor {
     input: Entity<TextareaState>,
     stats: TextStats,
+    /// Markdown headings are tinted.
+    markdown: bool,
+    /// The text has heading decorations, so clearing them needs a call.
+    decorated: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
 
 impl Editor {
-    /// `text` uses LF line breaks; `cursor` is a UTF-8 byte offset into it.
+    /// `text` uses LF line breaks; `cursor` is a UTF-8 byte offset into it. With `markdown`,
+    /// headings are tinted.
     pub fn new(
         text: &str,
         cursor: usize,
         soft_wrap: bool,
+        markdown: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -81,6 +94,7 @@ impl Editor {
         let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.refresh_stats(cx);
+                this.refresh_headings(cx);
                 cx.emit(EditorEvent::Changed);
             }
         });
@@ -99,9 +113,12 @@ impl Editor {
         let mut editor = Self {
             input,
             stats: TextStats::default(),
+            markdown,
+            decorated: false,
             _subscriptions: vec![subscription],
         };
         editor.refresh_stats(cx);
+        editor.refresh_headings(cx);
         editor
     }
 
@@ -125,6 +142,54 @@ impl Editor {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.input.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    /// Saving under another name can turn a file into Markdown or out of it.
+    pub fn set_markdown(&mut self, markdown: bool, cx: &mut Context<Self>) {
+        if self.markdown != markdown {
+            self.markdown = markdown;
+            self.refresh_headings(cx);
+        }
+    }
+
+    /// Scans the whole text on every edit, which needs no bookkeeping of which lines an edit
+    /// touched: about 1 ms per MB in a release build, plus 0.2 to 0.3 ms per thousand
+    /// headings to hand the decorations over, so about 4 ms at both limits. Past
+    /// [`HEADING_SCAN_LIMIT`] or [`HEADING_COUNT_LIMIT`] typing would slow down, so headings
+    /// stay plain.
+    fn refresh_headings(&mut self, cx: &mut Context<Self>) {
+        let buffer = self.input.read(cx).text();
+        let decorations: Vec<TextDecoration> =
+            if self.markdown && buffer.len() <= HEADING_SCAN_LIMIT {
+                let marker = HighlightStyle {
+                    color: Some(color::heading_marker().into()),
+                    ..HighlightStyle::default()
+                };
+                let title = HighlightStyle {
+                    font_weight: Some(text::HEADING_WEIGHT),
+                    ..HighlightStyle::default()
+                };
+                markdown::headings(buffer.chunks(), HEADING_COUNT_LIMIT)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .flat_map(|heading| {
+                        [
+                            TextDecoration::new(heading.marker, marker),
+                            TextDecoration::new(heading.title, title),
+                        ]
+                    })
+                    .filter(|decoration| !decoration.range.is_empty())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        // Most edits in a plain text file have nothing to add or clear.
+        if decorations.is_empty() && !self.decorated {
+            return;
+        }
+        self.decorated = !decorations.is_empty();
+        self.input
+            .update(cx, |state, cx| state.set_decorations(decorations, cx));
     }
 
     fn refresh_stats(&mut self, cx: &App) {

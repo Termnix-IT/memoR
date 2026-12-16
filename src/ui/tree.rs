@@ -12,9 +12,13 @@ use gpui::{
     prelude::FluentBuilder, uniform_list,
 };
 
-use super::MemorWindow;
 use super::editor::list_scrollbar;
 use super::files::path_key;
+use super::{MemorWindow, icon};
+use crate::assets::icon::{
+    CHEVRON_DOWN, CHEVRON_RIGHT, FILE_MARKDOWN, FILE_TEXT, FOLDER, FOLDER_OPEN,
+};
+use crate::markdown::is_markdown;
 use crate::theme::{color, size, text};
 use crate::workspace::{self, EntryKind, TreeEntry};
 
@@ -323,10 +327,11 @@ fn tree_row(
         } => {
             let is_active =
                 entry.kind == EntryKind::File && Some(path_key(&entry.path).as_str()) == active;
-            let marker = match (entry.kind, expanded) {
-                (EntryKind::Dir, true) => "▾",
-                (EntryKind::Dir, false) => "▸",
-                (EntryKind::File, _) => "",
+            let (chevron, kind_icon) = match (entry.kind, expanded) {
+                (EntryKind::Dir, true) => (Some(CHEVRON_DOWN), FOLDER_OPEN),
+                (EntryKind::Dir, false) => (Some(CHEVRON_RIGHT), FOLDER),
+                (EntryKind::File, _) if is_markdown(&entry.path) => (None, FILE_MARKDOWN),
+                (EntryKind::File, _) => (None, FILE_TEXT),
             };
             let path = entry.path.clone();
             let kind = entry.kind;
@@ -350,15 +355,18 @@ fn tree_row(
                         EntryKind::File => this.open_paths(vec![path], window, cx),
                     });
                 })
+                // Files keep the chevron's space empty, so all icons in a folder line up.
+                .child(div().flex_none().size(size::ICON).children(
+                    chevron.map(|path| icon(path, size::ICON).text_color(color::text_muted())),
+                ))
+                .child(icon(kind_icon, size::ICON).text_color(color::text_muted()))
                 .child(
                     div()
-                        .flex_none()
-                        .w(size::TREE_INDENT)
-                        .text_size(text::UI_SMALL)
-                        .text_color(color::text_muted())
-                        .child(marker),
+                        .min_w_0()
+                        .ml(size::TREE_ICON_GAP)
+                        .truncate()
+                        .child(entry.name.clone()),
                 )
-                .child(div().min_w_0().truncate().child(entry.name.clone()))
                 .into_any_element()
         }
     }

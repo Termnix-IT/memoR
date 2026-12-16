@@ -42,6 +42,8 @@ pub enum OpenError {
     Io(io::Error),
     /// Not valid UTF-8. Such files are not opened, so a save cannot corrupt them.
     NotUtf8,
+    /// A folder, such as one dropped on the window.
+    Folder,
 }
 
 impl std::fmt::Display for OpenError {
@@ -49,6 +51,7 @@ impl std::fmt::Display for OpenError {
         match self {
             OpenError::Io(error) => write!(f, "{error}"),
             OpenError::NotUtf8 => f.write_str("the file is not valid UTF-8"),
+            OpenError::Folder => f.write_str("the path is a folder"),
         }
     }
 }
@@ -57,7 +60,7 @@ impl std::error::Error for OpenError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             OpenError::Io(error) => Some(error),
-            OpenError::NotUtf8 => None,
+            OpenError::NotUtf8 | OpenError::Folder => None,
         }
     }
 }
@@ -140,6 +143,10 @@ pub fn encode(text: &str, bom: bool, line_ending: LineEnding) -> Vec<u8> {
 }
 
 pub fn read_file(path: &Path, default_line_ending: LineEnding) -> Result<Decoded, OpenError> {
+    // Windows reports reading a folder as "access denied", which would mislead.
+    if fs::metadata(path).map_err(OpenError::Io)?.is_dir() {
+        return Err(OpenError::Folder);
+    }
     let bytes = fs::read(path).map_err(OpenError::Io)?;
     decode(&bytes, default_line_ending)
 }
@@ -337,5 +344,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let result = read_file(&dir.path().join("none.txt"), LineEnding::Crlf);
         assert!(matches!(result, Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
+    }
+
+    #[test]
+    fn read_file_names_folders_as_such() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = read_file(dir.path(), LineEnding::Crlf);
+        assert!(matches!(result, Err(OpenError::Folder)));
     }
 }

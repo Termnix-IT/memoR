@@ -5,7 +5,7 @@ use std::sync::PoisonError;
 use gpui::{PathPromptOptions, PromptButton, PromptLevel};
 
 use super::*;
-use crate::document;
+use crate::{document, markdown};
 
 impl MemorWindow {
     pub(super) fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -32,17 +32,24 @@ impl MemorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if paths.is_empty() {
+            return;
+        }
         let default_line_ending = self.default_line_ending;
         cx.spawn_in(window, async move |this, cx| {
+            // The session changes only when a tab opens or another one is selected.
+            let mut changed = false;
             for path in paths {
                 let Ok(already_open) = this.update_in(cx, |this, window, cx| {
                     let index = this.index_of_path(&path)?;
+                    let switched = index != this.active;
                     this.activate(index, window, cx);
-                    Some(())
+                    Some(switched)
                 }) else {
                     return;
                 };
-                if already_open.is_some() {
+                if let Some(switched) = already_open {
+                    changed |= switched;
                     continue;
                 }
                 let read_path = path.clone();
@@ -53,7 +60,10 @@ impl MemorWindow {
                     .await;
                 let opened = this.update_in(cx, |this, window, cx| {
                     match result {
-                        Ok(decoded) => this.add_file_tab(path, decoded, window, cx),
+                        Ok(decoded) => {
+                            this.add_file_tab(path, decoded, window, cx);
+                            changed = true;
+                        }
                         Err(error) => this.show_open_error(&path, &error, cx),
                     }
                     this.activate(this.active, window, cx);
@@ -62,7 +72,9 @@ impl MemorWindow {
                     return;
                 }
             }
-            this.update(cx, |this, cx| this.save_session_now(cx)).ok();
+            if changed {
+                this.update(cx, |this, cx| this.save_session_now(cx)).ok();
+            }
         })
         .detach();
     }
@@ -175,6 +187,10 @@ impl MemorWindow {
                     tab.path = Some(path.clone());
                     if tab.version == version {
                         tab.dirty = false;
+                    }
+                    if let Some(editor) = tab.editor().cloned() {
+                        let markdown = markdown::is_markdown(&path);
+                        editor.update(cx, |editor, cx| editor.set_markdown(markdown, cx));
                     }
                     // A new file appears in the tree, which may also move to its folder.
                     this.refresh_tree_folder_of(&path, cx);

@@ -1,14 +1,17 @@
 //! Tab bar: sidebar toggle (while the sidebar is closed), tabs and the new-tab button; and the
 //! breadcrumb shown under it in Vault mode.
 
+use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Window, div, prelude::FluentBuilder, px,
+    Styled as _, StyledText, Svg, Transformation, Window, div, prelude::FluentBuilder, px, radians,
 };
 
+use super::icon;
+use crate::assets::icon::{CHEVRON_RIGHT, SIDEBAR_TOGGLE, TAB_ADD, TAB_CLOSE};
 use crate::theme::{Theme, color, size, text};
 
 type IndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -80,21 +83,38 @@ impl TabBar {
 /// A square, borderless button that only shows a background on hover.
 pub(super) fn icon_button(
     id: &'static str,
-    glyph: &'static str,
+    glyph: Svg,
     on_click: ClickHandler,
 ) -> impl IntoElement {
     div()
         .id(id)
+        .group(id)
         .flex_none()
         .size(size::ICON_BUTTON)
         .flex()
         .items_center()
         .justify_center()
         .rounded_sm()
-        .text_color(color::text_muted())
-        .hover(|style| style.bg(color::hover_bg()).text_color(color::text()))
+        .hover(|style| style.bg(color::hover_bg()))
         .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
-        .child(glyph)
+        .child(
+            glyph
+                .text_color(color::text_muted())
+                .group_hover(id, |style| style.text_color(color::text())),
+        )
+}
+
+pub(super) fn sidebar_toggle_icon() -> Svg {
+    icon(SIDEBAR_TOGGLE, size::ICON)
+}
+
+/// The chevron pointing to `side`.
+fn arrow(side: Side) -> Svg {
+    let arrow = icon(CHEVRON_RIGHT, size::ICON);
+    match side {
+        Side::Left => arrow.with_transformation(Transformation::rotate(radians(PI))),
+        Side::Right => arrow,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -107,7 +127,6 @@ enum Side {
 /// lines the strip up with a tab edge.
 fn scroll_button(
     id: &'static str,
-    glyph: &'static str,
     scroll: &ScrollHandle,
     side: Side,
     enabled: bool,
@@ -119,8 +138,7 @@ fn scroll_button(
             .flex()
             .items_center()
             .justify_center()
-            .text_color(color::text_disabled())
-            .child(glyph)
+            .child(arrow(side).text_color(color::text_disabled()))
             .into_any_element();
     }
     let scroll = scroll.clone();
@@ -128,7 +146,7 @@ fn scroll_button(
         .flex_none()
         .child(icon_button(
             id,
-            glyph,
+            arrow(side),
             Rc::new(move |window: &mut Window, _: &mut App| {
                 let strip = scroll.bounds();
                 // Child bounds are laid out unscrolled; add the offset to get where they show.
@@ -170,8 +188,9 @@ impl Overflow {
     pub fn read(scroll: &ScrollHandle, arrows: bool) -> Self {
         let offset = scroll.offset().x;
         let max_offset = scroll.max_offset().x;
+        // Each arrow brings its button and the line between it and the strip.
         let arrows_width = if arrows {
-            size::ICON_BUTTON * 2.
+            (size::ICON_BUTTON + size::BORDER) * 2.
         } else {
             px(0.)
         };
@@ -193,26 +212,16 @@ impl RenderOnce for TabBar {
             hidden_left,
             hidden_right,
         } = self.overflow;
-        let scroll_left = scroll_button(
-            "scroll-tabs-left",
-            "‹",
-            &self.scroll,
-            Side::Left,
-            hidden_left,
-        );
-        let scroll_right = scroll_button(
-            "scroll-tabs-right",
-            "›",
-            &self.scroll,
-            Side::Right,
-            hidden_right,
-        );
+        let scroll_left = scroll_button("scroll-tabs-left", &self.scroll, Side::Left, hidden_left);
+        let scroll_right =
+            scroll_button("scroll-tabs-right", &self.scroll, Side::Right, hidden_right);
         let tabs = self.tabs.into_iter().enumerate().map(|(index, tab)| {
             let active = index == self.active;
             let on_select = self.on_select.clone();
             let on_close = self.on_close.clone();
             let on_middle_close = self.on_close.clone();
             let group = SharedString::from(format!("tab-{index}"));
+            let close_group = SharedString::from(format!("tab-close-{index}"));
             div()
                 .id(("tab", index))
                 .group(group.clone())
@@ -244,14 +253,14 @@ impl RenderOnce for TabBar {
                     // hover, where it replaces the unsaved dot.
                     div()
                         .id(("tab-close", index))
+                        .group(close_group.clone())
                         .flex_none()
                         .size_5()
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_sm()
-                        .text_color(color::text_muted())
-                        .hover(|style| style.bg(color::selected_bg()).text_color(color::text()))
+                        .hover(|style| style.bg(color::selected_bg()))
                         // Keep the press from reaching the tab, or a drag off the button selects it.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_: &ClickEvent, window, cx| {
@@ -267,7 +276,13 @@ impl RenderOnce for TabBar {
                                         .invisible()
                                         .group_hover(group.clone(), |s| s.visible())
                                 })
-                                .child("×"),
+                                .child(
+                                    icon(TAB_CLOSE, size::TAB_CLOSE_ICON)
+                                        .text_color(color::text_muted())
+                                        .group_hover(close_group, |style| {
+                                            style.text_color(color::text())
+                                        }),
+                                ),
                         )
                         .when(tab.dirty, |slot| {
                             slot.child(
@@ -293,11 +308,23 @@ impl RenderOnce for TabBar {
             .when_some(self.on_toggle_sidebar, |bar, on_toggle| {
                 bar.child(div().flex_none().px_1().child(icon_button(
                     "toggle-sidebar",
-                    "≡",
+                    sidebar_toggle_icon(),
                     on_toggle,
                 )))
             })
-            .when(arrows, |bar| bar.child(scroll_left))
+            // A 1px line between each arrow and the strip marks where tabs are cut off.
+            .when(arrows, |bar| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .border_r_1()
+                        .border_color(color::border())
+                        .child(scroll_left),
+                )
+            })
             .child(
                 div()
                     .id("tab-strip")
@@ -309,14 +336,23 @@ impl RenderOnce for TabBar {
                     .track_scroll(&self.scroll)
                     .children(tabs),
             )
-            .when(arrows, |bar| bar.child(scroll_right))
-            .child(
-                div()
-                    .flex_none()
-                    .pl_2()
-                    .pr_1()
-                    .child(icon_button("new-tab", "+", self.on_new)),
-            )
+            .when(arrows, |bar| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .border_l_1()
+                        .border_color(color::border())
+                        .child(scroll_right),
+                )
+            })
+            .child(div().flex_none().pl_2().pr_1().child(icon_button(
+                "new-tab",
+                icon(TAB_ADD, size::ICON),
+                self.on_new,
+            )))
     }
 }
 

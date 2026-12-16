@@ -7,7 +7,9 @@ use gpui::{
     Window, div, prelude::FluentBuilder,
 };
 
-use super::tab_bar::{ClickHandler, icon_button};
+use super::icon;
+use super::tab_bar::{ClickHandler, icon_button, sidebar_toggle_icon};
+use crate::assets::icon::VAULT;
 use crate::theme::{color, size, text};
 
 #[derive(IntoElement)]
@@ -18,6 +20,8 @@ pub struct Sidebar {
     empty_message: Vec<SharedString>,
     body: Option<AnyElement>,
     on_toggle: Option<ClickHandler>,
+    /// The tree shows the Vault, so the header marks its name as the Vault's.
+    vault: bool,
 }
 
 impl Sidebar {
@@ -30,7 +34,13 @@ impl Sidebar {
             empty_message: empty_message.into_iter().map(Into::into).collect(),
             body: None,
             on_toggle: None,
+            vault: false,
         }
+    }
+
+    pub fn vault(mut self, vault: bool) -> Self {
+        self.vault = vault;
+        self
     }
 
     /// Shown instead of the message.
@@ -69,15 +79,33 @@ impl RenderOnce for Sidebar {
                     .gap_1()
                     .text_color(color::text_muted())
                     .when_some(self.on_toggle, |header, on_toggle| {
-                        header.child(icon_button("toggle-sidebar", "≡", on_toggle))
+                        header.child(icon_button(
+                            "toggle-sidebar",
+                            sidebar_toggle_icon(),
+                            on_toggle,
+                        ))
                     })
                     .child(
+                        // The name, with the Vault mark, set apart from the toggle so the
+                        // mark does not read as a second button.
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_color(color::text_secondary())
-                            .children(self.title),
+                            .ml_2()
+                            .flex()
+                            .items_center()
+                            .gap(size::TREE_ICON_GAP)
+                            .when(self.vault, |name| {
+                                name.child(icon(VAULT, size::ICON).text_color(color::text_muted()))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(color::text_secondary())
+                                    .children(self.title),
+                            ),
                     ),
             )
             .map(|sidebar| match self.body {

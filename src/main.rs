@@ -4,9 +4,11 @@
 // Release builds are GUI-only; debug builds keep the console for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod config;
 mod document;
 mod fuzzy;
+mod markdown;
 mod session;
 mod theme;
 mod ui;
@@ -161,35 +163,37 @@ fn main() {
         .map(|path| std::path::absolute(&path).unwrap_or(path))
         .collect();
 
-    application().run(move |cx: &mut App| {
-        ui::init(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+    application()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            ui::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
-        cx.spawn(async move |cx| {
-            let boot = cx.background_spawn(async move { load_boot(args) }).await;
-            cx.update(|cx| {
-                let appearance = &boot.config.appearance;
-                let families: Vec<String> = std::iter::once(appearance.font_family.clone())
-                    .chain(appearance.font_fallbacks.iter().cloned())
-                    .chain(theme::DEFAULT_FONT_FAMILIES.iter().map(|f| f.to_string()))
-                    .collect();
-                theme::init(
-                    cx,
-                    &families,
-                    appearance.font_size,
-                    appearance.line_height,
-                    appearance.editor_max_width,
-                );
-                ui::open_main_window(boot, cx);
-            });
-        })
-        .detach();
-    });
+            cx.spawn(async move |cx| {
+                let boot = cx.background_spawn(async move { load_boot(args) }).await;
+                cx.update(|cx| {
+                    let appearance = &boot.config.appearance;
+                    let families: Vec<String> = std::iter::once(appearance.font_family.clone())
+                        .chain(appearance.font_fallbacks.iter().cloned())
+                        .chain(theme::DEFAULT_FONT_FAMILIES.iter().map(|f| f.to_string()))
+                        .collect();
+                    theme::init(
+                        cx,
+                        &families,
+                        appearance.font_size,
+                        appearance.line_height,
+                        appearance.editor_max_width,
+                    );
+                    ui::open_main_window(boot, cx);
+                });
+            })
+            .detach();
+        });
 }
 
 #[cfg(test)]

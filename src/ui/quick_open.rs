@@ -14,7 +14,8 @@ use gpui::{
 };
 
 use super::editor::{SearchField, SearchFieldEvent, list_scrollbar};
-use super::{MemorWindow, QuickOpenFile};
+use super::{MemorWindow, QuickOpenFile, icon};
+use crate::assets::icon::SEARCH;
 use crate::fuzzy::{self, Match};
 use crate::theme::{color, size, text};
 use crate::workspace;
@@ -363,12 +364,14 @@ impl Render for QuickOpen {
                             .px_3()
                             .flex()
                             .items_center()
+                            .gap_2()
                             .text_size(text::DIALOG_MESSAGE)
                             .when(
                                 message.is_some() || !self.ranked.matches.is_empty(),
                                 |field| field.border_b_1().border_color(color::border()),
                             )
-                            .child(self.field.clone()),
+                            .child(icon(SEARCH, size::ICON).text_color(color::text_muted()))
+                            .child(div().flex_1().min_w_0().child(self.field.clone())),
                     )
                     .children(
                         rows.map(|rows| div().py(size::QUICK_OPEN_LIST_PADDING_Y).child(rows)),

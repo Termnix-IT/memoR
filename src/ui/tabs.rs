@@ -4,6 +4,7 @@ use super::files::{SaveAnswer, ask_to_save};
 use super::*;
 use crate::TabBody as BootBody;
 use crate::document::{self, Decoded};
+use crate::markdown;
 use crate::session::SessionFile;
 use editor::EditorEvent;
 use files::path_key;
@@ -35,16 +36,19 @@ impl MemorWindow {
             .position(|tab| tab.path.as_deref().map(path_key).as_deref() == Some(&wanted))
     }
 
+    /// `path` is the tab's file, if it has one.
     fn ready_body(
         &mut self,
         id: &str,
+        path: Option<&Path>,
         text: &str,
         cursor: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Body {
         let soft_wrap = self.soft_wrap;
-        let editor = cx.new(|cx| Editor::new(text, cursor, soft_wrap, window, cx));
+        let markdown = path.is_some_and(markdown::is_markdown);
+        let editor = cx.new(|cx| Editor::new(text, cursor, soft_wrap, markdown, window, cx));
         let id = id.to_string();
         let subscription = cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
             let EditorEvent::Changed = event;
@@ -96,14 +100,27 @@ impl MemorWindow {
             if index == active {
                 match active_body.take() {
                     Some(BootBody::Buffer(Ok(text))) => {
-                        tab.body = self.ready_body(&tab.id, &text, record.cursor, window, cx);
+                        tab.body = self.ready_body(
+                            &tab.id,
+                            tab.path.as_deref(),
+                            &text,
+                            record.cursor,
+                            window,
+                            cx,
+                        );
                     }
                     Some(BootBody::Buffer(Err(_))) => tab.body = Body::Unreadable,
                     Some(BootBody::File(Ok(decoded))) => {
                         tab.bom = decoded.bom;
                         tab.line_ending = decoded.line_ending;
-                        tab.body =
-                            self.ready_body(&tab.id, &decoded.text, record.cursor, window, cx);
+                        tab.body = self.ready_body(
+                            &tab.id,
+                            tab.path.as_deref(),
+                            &decoded.text,
+                            record.cursor,
+                            window,
+                            cx,
+                        );
                     }
                     Some(BootBody::File(Err(error))) => {
                         // A clean file tab whose file is gone or changed into something
@@ -124,7 +141,7 @@ impl MemorWindow {
 
     pub(super) fn push_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.new_tab_id();
-        let body = self.ready_body(&id, "", 0, window, cx);
+        let body = self.ready_body(&id, None, "", 0, window, cx);
         let insert_at = if self.tabs.is_empty() {
             0
         } else {
@@ -151,7 +168,7 @@ impl MemorWindow {
         }
         self.last_dir = path.parent().map(Path::to_path_buf);
         let id = self.new_tab_id();
-        let body = self.ready_body(&id, &decoded.text, 0, window, cx);
+        let body = self.ready_body(&id, Some(&path), &decoded.text, 0, window, cx);
         let tab = Tab::new(id, Some(path), decoded.bom, decoded.line_ending, body);
         let reuse = self.tabs.get(self.active).is_some_and(|tab| {
             tab.path.is_none()
@@ -257,13 +274,15 @@ impl MemorWindow {
         if !matches!(self.tabs[index].body, Body::Loading { .. }) {
             return;
         }
+        let path = self.tabs[index].path.clone();
         match body {
             BootBody::Buffer(Ok(text)) => {
-                self.tabs[index].body = self.ready_body(id, &text, cursor, window, cx);
+                self.tabs[index].body =
+                    self.ready_body(id, path.as_deref(), &text, cursor, window, cx);
             }
             BootBody::Buffer(Err(_)) => self.tabs[index].body = Body::Unreadable,
             BootBody::File(Ok(decoded)) => {
-                let body = self.ready_body(id, &decoded.text, cursor, window, cx);
+                let body = self.ready_body(id, path.as_deref(), &decoded.text, cursor, window, cx);
                 let tab = &mut self.tabs[index];
                 tab.bom = decoded.bom;
                 tab.line_ending = decoded.line_ending;
