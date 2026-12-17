@@ -2,22 +2,45 @@
 
 use gpui::{
     App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder,
 };
 
+use super::icon;
+use crate::assets::icon::NOTICE_ERROR;
 use crate::theme::{color, size, text};
+
+/// A short message for the left of the status bar.
+#[derive(Clone)]
+pub struct Notice {
+    text: SharedString,
+    /// Something failed, such as opening or saving a file, so the text takes the error color.
+    error: bool,
+}
+
+impl Notice {
+    pub fn info(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            error: false,
+        }
+    }
+
+    pub fn error(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            error: true,
+        }
+    }
+}
 
 #[derive(IntoElement)]
 pub struct StatusBar {
-    /// A short message on the left, such as a file that could not be opened.
-    notice: Option<SharedString>,
+    notice: Option<Notice>,
     items: Vec<SharedString>,
 }
 
 impl StatusBar {
-    pub fn new(
-        notice: Option<SharedString>,
-        items: impl IntoIterator<Item = SharedString>,
-    ) -> Self {
+    pub fn new(notice: Option<Notice>, items: impl IntoIterator<Item = SharedString>) -> Self {
         Self {
             notice,
             items: items.into_iter().collect(),
@@ -40,6 +63,7 @@ pub fn group_digits(value: usize) -> String {
 
 impl RenderOnce for StatusBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let error = matches!(self.notice, Some(Notice { error: true, .. }));
         div()
             .flex_none()
             .h(size::STATUS_BAR_HEIGHT)
@@ -52,14 +76,28 @@ impl RenderOnce for StatusBar {
             .bg(color::surface_bg())
             .text_color(color::text_muted())
             .text_size(text::UI_SMALL)
-            // Notices use the body text color so they stand apart from the passive counts.
+            // Notices are brighter than the passive counts, so they are seen before they go;
+            // a failure also takes a warm tone and a mark, so it does not rely on color alone.
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(color::text())
-                    .children(self.notice),
+                    .flex()
+                    .items_center()
+                    .gap(size::NOTICE_ICON_GAP)
+                    .text_color(if error {
+                        color::notice_error()
+                    } else {
+                        color::text()
+                    })
+                    .when(error, |notice| {
+                        notice
+                            .child(icon(NOTICE_ERROR, size::ICON).text_color(color::notice_error()))
+                    })
+                    .children(
+                        self.notice
+                            .map(|notice| div().min_w_0().truncate().child(notice.text)),
+                    ),
             )
             .children(
                 self.items

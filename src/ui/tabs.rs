@@ -430,7 +430,10 @@ impl MemorWindow {
             let kept = kept.await;
             this.update_in(cx, |this, window, cx| match kept {
                 Ok(()) => this.remove_tab(&id, window, cx),
-                Err(_) => this.show_notice(format!("「{title}」を閉じられませんでした。"), cx),
+                Err(_) => this.show_notice(
+                    Notice::error(format!("「{title}」を閉じられませんでした。")),
+                    cx,
+                ),
             })
             .ok();
         })

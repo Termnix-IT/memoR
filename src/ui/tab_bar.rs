@@ -5,9 +5,10 @@ use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
+    App, ClickEvent, Div, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Svg, Transformation, Window, div, prelude::FluentBuilder, px, radians,
+    Styled as _, StyledText, Svg, Transformation, Window, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder, px, radians,
 };
 
 use super::icon;
@@ -123,6 +124,21 @@ enum Side {
     Right,
 }
 
+/// Fades the strip into the bar at the `side` where tabs are cut off, so a name does not end
+/// abruptly at the arrow's border line.
+fn edge_fade(side: Side) -> Div {
+    let fade = div().absolute().top_0().h_full().w(size::TAB_EDGE_FADE);
+    let (fade, angle) = match side {
+        Side::Left => (fade.left_0(), 90.),
+        Side::Right => (fade.right_0(), 270.),
+    };
+    fade.bg(linear_gradient(
+        angle,
+        linear_color_stop(color::chrome_bg(), 0.),
+        linear_color_stop(color::chrome_bg_clear(), 1.),
+    ))
+}
+
 /// Scrolls the strip so the next tab hidden on `side` comes fully into view, which also
 /// lines the strip up with a tab edge.
 fn scroll_button(
@@ -215,8 +231,12 @@ impl RenderOnce for TabBar {
         let scroll_left = scroll_button("scroll-tabs-left", &self.scroll, Side::Left, hidden_left);
         let scroll_right =
             scroll_button("scroll-tabs-right", &self.scroll, Side::Right, hidden_right);
+        let count = self.tabs.len();
         let tabs = self.tabs.into_iter().enumerate().map(|(index, tab)| {
             let active = index == self.active;
+            // A line between two inactive tabs; next to the active tab its background
+            // already marks the edge.
+            let divider = index + 1 < count && !active && index + 1 != self.active;
             let on_select = self.on_select.clone();
             let on_close = self.on_close.clone();
             let on_middle_close = self.on_close.clone();
@@ -225,6 +245,7 @@ impl RenderOnce for TabBar {
             div()
                 .id(("tab", index))
                 .group(group.clone())
+                .relative()
                 .h_full()
                 .flex_none()
                 .min_w(size::TAB_MIN_WIDTH)
@@ -295,6 +316,17 @@ impl RenderOnce for TabBar {
                             )
                         }),
                 )
+                .when(divider, |tab| {
+                    tab.child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top((size::TAB_BAR_HEIGHT - size::TAB_DIVIDER_HEIGHT) / 2.)
+                            .h(size::TAB_DIVIDER_HEIGHT)
+                            .w(size::BORDER)
+                            .bg(color::border()),
+                    )
+                })
         });
 
         div()
@@ -326,15 +358,25 @@ impl RenderOnce for TabBar {
                 )
             })
             .child(
+                // The fades sit outside the scrolling strip so they stay at its ends.
                 div()
-                    .id("tab-strip")
                     .h_full()
                     .min_w_0()
+                    .relative()
                     .flex()
-                    .items_end()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(tabs),
+                    .child(
+                        div()
+                            .id("tab-strip")
+                            .h_full()
+                            .min_w_0()
+                            .flex()
+                            .items_end()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(tabs),
+                    )
+                    .when(hidden_left, |strip| strip.child(edge_fade(Side::Left)))
+                    .when(hidden_right, |strip| strip.child(edge_fade(Side::Right))),
             )
             .when(arrows, |bar| {
                 bar.child(

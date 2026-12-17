@@ -35,7 +35,7 @@ use editor::Editor;
 use files::file_label;
 use quick_open::QuickOpen;
 use sidebar::Sidebar;
-use status_bar::{StatusBar, group_digits};
+use status_bar::{Notice, StatusBar, group_digits};
 use tab_bar::{Breadcrumb, TabBar, TabItem};
 use tree::Tree;
 
@@ -221,8 +221,8 @@ pub struct MemorWindow {
     session_seq: u64,
     pending_session_save: Option<Task<()>>,
     /// A condition that lasts, such as a broken config.toml.
-    standing_notice: Option<SharedString>,
-    notice: Option<SharedString>,
+    standing_notice: Option<Notice>,
+    notice: Option<Notice>,
     notice_timer: Option<Task<()>>,
     /// Folder for the next open or save dialog.
     last_dir: Option<PathBuf>,
@@ -268,38 +268,39 @@ impl MemorWindow {
                 .unwrap_or(true)
         });
 
-        let config_notice: Option<SharedString> = match &boot.config_status {
-            ConfigStatus::Invalid(_) => {
-                Some("config.tomlを読み込めなかったため、既定の設定で起動しました。".into())
-            }
-            ConfigStatus::CreateFailed(_) => {
-                Some("config.tomlを作れなかったため、既定の設定で起動しました。".into())
-            }
+        let config_notice = match &boot.config_status {
+            ConfigStatus::Invalid(_) => Some(Notice::error(
+                "config.tomlを読み込めなかったため、既定の設定で起動しました。",
+            )),
+            ConfigStatus::CreateFailed(_) => Some(Notice::error(
+                "config.tomlを作れなかったため、既定の設定で起動しました。",
+            )),
             ConfigStatus::Loaded | ConfigStatus::Created => None,
         };
-        let (store, session_notice): (_, Option<SharedString>) = match boot.session {
+        let (store, session_notice) = match boot.session {
             SessionAccess::Owned(store) => (Some(store), None),
+            // Nothing failed: another window owns the session.
             SessionAccess::Locked => (
                 None,
-                Some(
-                    "別のmemoRが起動中のため、このウィンドウの内容は次回起動時に復元しません。"
-                        .into(),
-                ),
+                Some(Notice::info(
+                    "別のmemoRが起動中のため、このウィンドウの内容は次回起動時に復元しません。",
+                )),
             ),
             SessionAccess::Unavailable(_) => (
                 None,
-                Some(
-                    "書きかけの内容は次回復元できないため、閉じるときに保存するか確認します。"
-                        .into(),
-                ),
+                Some(Notice::error(
+                    "書きかけの内容は次回復元できないため、閉じるときに保存するか確認します。",
+                )),
             ),
         };
-        let (vault_root, vault_notice): (_, Option<SharedString>) = match boot.vault {
+        let (vault_root, vault_notice) = match boot.vault {
             Vault::Off => (None, None),
             Vault::Ready(root) => (Some(root), None),
             Vault::Missing => (
                 None,
-                Some("Vaultのフォルダが見つからないため、メモ帳モードで起動しました。".into()),
+                Some(Notice::error(
+                    "Vaultのフォルダが見つからないため、メモ帳モードで起動しました。",
+                )),
             ),
         };
         // A broken config.toml turns Vault mode off, so at most one of these two is set.
@@ -349,7 +350,10 @@ impl MemorWindow {
             this.show_notice(notice, cx);
         }
         if boot.restore_failed {
-            this.show_notice("前回のタブを復元できず、空の状態で起動しました。", cx);
+            this.show_notice(
+                Notice::error("前回のタブを復元できず、空の状態で起動しました。"),
+                cx,
+            );
         }
         if let Some(file) = boot.restored {
             this.restore(file, boot.active_body, window, cx);
@@ -369,8 +373,8 @@ impl MemorWindow {
 
     // ---- notices ------------------------------------------------------------------------
 
-    fn show_notice(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.notice = Some(message.into());
+    fn show_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        self.notice = Some(notice);
         self.notice_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_DURATION).await;
             this.update(cx, |this, cx| {
@@ -394,7 +398,7 @@ impl MemorWindow {
             OpenError::Folder => format!("「{name}」はフォルダのため、開けませんでした。"),
             OpenError::Io(_) => format!("「{name}」を開けませんでした。"),
         };
-        self.show_notice(message, cx);
+        self.show_notice(Notice::error(message), cx);
     }
 
     // ---- sidebar ------------------------------------------------------------------------

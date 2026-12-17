@@ -12,6 +12,7 @@ pub mod icon {
     pub const FILE_TEXT: &str = "icons/file-text.svg";
     pub const FOLDER: &str = "icons/folder.svg";
     pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
+    pub const NOTICE_ERROR: &str = "icons/notice-error.svg";
     pub const SEARCH: &str = "icons/search.svg";
     pub const SIDEBAR_TOGGLE: &str = "icons/sidebar-toggle.svg";
     pub const TAB_ADD: &str = "icons/tab-add.svg";
@@ -32,6 +33,7 @@ const FILES: &[(&str, &[u8])] = files![
     "icons/file-text.svg",
     "icons/folder.svg",
     "icons/folder-open.svg",
+    "icons/notice-error.svg",
     "icons/search.svg",
     "icons/sidebar-toggle.svg",
     "icons/tab-add.svg",

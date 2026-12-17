@@ -341,7 +341,7 @@ impl Render for QuickOpen {
             .items_start()
             .pt(size::QUICK_OPEN_TOP)
             .px(size::EDITOR_MIN_PADDING_X)
-            .bg(color::scrim())
+            .bg(color::quick_open_scrim())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(QuickOpenEvent::Dismissed)),
@@ -353,7 +353,9 @@ impl Render for QuickOpen {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .bg(color::chrome_bg())
+                    // The editor color, a step lighter than the window under the light scrim,
+                    // so the box stands in front of it.
+                    .bg(color::surface_bg())
                     .border_1()
                     .border_color(color::border())
                     .rounded(size::DIALOG_RADIUS)
@@ -390,6 +392,9 @@ impl Render for QuickOpen {
     }
 }
 
+/// Group name for a candidate row, so its folder path can react to the row's hover.
+const ROW_GROUP: &str = "quick-open-row";
+
 fn match_row(
     index: usize,
     candidate: &str,
@@ -407,6 +412,7 @@ fn match_row(
     let relative = candidate.to_string();
     div()
         .id(index)
+        .group(ROW_GROUP)
         .w_full()
         .h(size::QUICK_OPEN_ROW_HEIGHT)
         .px_3()
@@ -449,7 +455,16 @@ fn match_row(
                     .min_w_0()
                     .truncate()
                     .text_size(text::UI_SMALL)
-                    .text_color(color::text_muted())
+                    // The muted color falls below 4.5:1 on the hover and selection backgrounds,
+                    // so the folder brightens with them.
+                    .text_color(if selected {
+                        color::text_secondary()
+                    } else {
+                        color::text_muted()
+                    })
+                    .group_hover(ROW_GROUP, |folder| {
+                        folder.text_color(color::text_secondary())
+                    })
                     .child(
                         StyledText::new(folder.to_string())
                             .with_highlights(folder_marks.into_iter().map(|range| (range, mark))),

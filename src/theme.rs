@@ -9,6 +9,13 @@ pub mod color {
     pub fn chrome_bg() -> Rgba {
         rgb(0x161616)
     }
+    /// `chrome_bg` fully transparent: the far end of the fade where tabs are cut off.
+    pub fn chrome_bg_clear() -> Rgba {
+        Rgba {
+            a: 0.,
+            ..chrome_bg()
+        }
+    }
     pub fn surface_bg() -> Rgba {
         rgb(0x1E1E1E)
     }
@@ -18,12 +25,17 @@ pub mod color {
     pub fn text() -> Rgba {
         rgb(0xDCDCDC)
     }
+    /// Brighter than the original #7A7A7A, so it meets WCAG AA (4.8:1) on the editor.
     pub fn text_muted() -> Rgba {
-        rgb(0x7A7A7A)
+        rgb(0x8A8A8A)
     }
     /// Names in the file tree: quieter than body text, so the open file stands out.
     pub fn text_secondary() -> Rgba {
         rgb(0xA6A6A6)
+    }
+    /// Notices about something that failed: a muted warm tone, set apart without alarm.
+    pub fn notice_error() -> Rgba {
+        rgb(0xD7A982)
     }
     /// A control with nothing to do right now, such as a scroll arrow at the end.
     pub fn text_disabled() -> Rgba {
@@ -59,6 +71,10 @@ pub mod color {
     pub fn scrim() -> Rgba {
         rgba(0x0000008C)
     }
+    /// Lighter than [`scrim`] behind the Ctrl+P box, which opens often and decides nothing.
+    pub fn quick_open_scrim() -> Rgba {
+        rgba(0x00000059)
+    }
 }
 
 /// Fixed layout sizes in logical pixels.
@@ -74,6 +90,10 @@ pub mod size {
     pub const ICON_BUTTON: Pixels = px(28.);
     /// The width of a `border_*_1()` line, for layout math around one.
     pub const BORDER: Pixels = px(1.);
+    /// The line between two inactive tabs, shorter than the tab and centered in it.
+    pub const TAB_DIVIDER_HEIGHT: Pixels = px(16.);
+    /// The fade over the end of the tab strip where tabs are cut off.
+    pub const TAB_EDGE_FADE: Pixels = px(24.);
     /// UI icons, drawn at the size they were designed for so their 1px lines stay sharp.
     pub const ICON: Pixels = px(16.);
     /// The close icon, smaller so it sits quietly inside the tab.
@@ -96,6 +116,8 @@ pub mod size {
     pub const TREE_INDENT: Pixels = px(14.);
     /// Space between a tree row's icon and its name.
     pub const TREE_ICON_GAP: Pixels = px(6.);
+    /// Between the mark of a failure notice and its text.
+    pub const NOTICE_ICON_GAP: Pixels = px(6.);
     pub const TREE_PADDING_X: Pixels = px(10.);
     /// Space between the sidebar header and the first row of the tree.
     pub const TREE_PADDING_TOP: Pixels = px(4.);

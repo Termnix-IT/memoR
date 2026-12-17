@@ -214,7 +214,7 @@ impl MemorWindow {
                 }
                 Err(_) => {
                     this.show_notice(
-                        format!("「{}」を保存できませんでした。", file_label(&path)),
+                        Notice::error(format!("「{}」を保存できませんでした。", file_label(&path))),
                         cx,
                     );
                     false

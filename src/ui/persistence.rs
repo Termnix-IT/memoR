@@ -85,7 +85,10 @@ impl MemorWindow {
         cx.spawn(async move |this, cx| {
             if let Some(Err(_)) = saving.await {
                 this.update(cx, |this, cx| {
-                    this.show_notice("書きかけの内容を一時保存できませんでした。", cx)
+                    this.show_notice(
+                        Notice::error("書きかけの内容を一時保存できませんでした。"),
+                        cx,
+                    )
                 })
                 .ok();
             }
