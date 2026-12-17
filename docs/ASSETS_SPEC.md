@@ -73,6 +73,7 @@ memoRの画面は、色と線を必要な分だけに絞った静かなダーク
 | `assets/icons/search.svg` | 虫めがね | クイックオープンの入力欄 |
 | `assets/icons/arrow-up.svg` | 上向きの矢印。`arrow-down`と上下で完全に対称にする | 検索バーの「前の一致」のボタン |
 | `assets/icons/arrow-down.svg` | 下向きの矢印 | 検索バーの「次の一致」のボタン |
+| `assets/icons/check.svg` | チェックの印。短い線と長い線の2本を1つのパスでつなぐ | ステータスバーから開く文字コードの一覧で、いま使っている文字コードの行の左 |
 | `assets/icons/vault.svg` | 重ねた紙、または書庫を思わせる形 | サイドバーのVaultのルート |
 | `assets/icons/notice-error.svg` | 円の中に感嘆符を描く。警告の三角形にせず、画面の静かなトーンに合わせる | ステータスバーに表示する、失敗を伝えるお知らせの文の前 |
 

@@ -1,11 +1,16 @@
 //! Thin status bar: an optional notice on the left, low-contrast counts on the right.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
+    App, Bounds, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
     prelude::FluentBuilder,
 };
 
 use super::icon;
+use super::tooltip::Tooltip;
 use crate::assets::icon::NOTICE_ERROR;
 use crate::theme::{color, size, text};
 
@@ -33,14 +38,41 @@ impl Notice {
     }
 }
 
+/// One entry on the right of the status bar.
+pub enum StatusItem {
+    Text(SharedString),
+    /// Opens something when clicked, such as the encoding list.
+    Button(StatusButton),
+}
+
+impl From<SharedString> for StatusItem {
+    fn from(text: SharedString) -> Self {
+        StatusItem::Text(text)
+    }
+}
+
+/// Runs when a status bar button is clicked.
+pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub struct StatusButton {
+    pub id: &'static str,
+    pub text: SharedString,
+    pub tooltip: &'static str,
+    /// What the button opened is showing, so the button keeps its highlight.
+    pub pressed: bool,
+    /// Where the button was last drawn, for placing what it opens.
+    pub bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub on_click: ClickHandler,
+}
+
 #[derive(IntoElement)]
 pub struct StatusBar {
     notice: Option<Notice>,
-    items: Vec<SharedString>,
+    items: Vec<StatusItem>,
 }
 
 impl StatusBar {
-    pub fn new(notice: Option<Notice>, items: impl IntoIterator<Item = SharedString>) -> Self {
+    pub fn new(notice: Option<Notice>, items: impl IntoIterator<Item = StatusItem>) -> Self {
         Self {
             notice,
             items: items.into_iter().collect(),
@@ -99,12 +131,46 @@ impl RenderOnce for StatusBar {
                             .map(|notice| div().min_w_0().truncate().child(notice.text)),
                     ),
             )
-            .children(
-                self.items
-                    .into_iter()
-                    .map(|item| div().whitespace_nowrap().child(item)),
-            )
+            .children(self.items.into_iter().map(|item| match item {
+                StatusItem::Text(text) => div().whitespace_nowrap().child(text).into_any_element(),
+                StatusItem::Button(button) => status_button(button).into_any_element(),
+            }))
     }
+}
+
+fn status_button(button: StatusButton) -> impl IntoElement {
+    let bounds = button.bounds;
+    let on_click = button.on_click;
+    div()
+        .id(button.id)
+        .relative()
+        .flex_none()
+        .h(size::STATUS_BUTTON_HEIGHT)
+        .px(size::STATUS_BUTTON_PADDING_X)
+        .mx(-size::STATUS_BUTTON_PADDING_X)
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .rounded(size::BUTTON_RADIUS)
+        .cursor_pointer()
+        .map(|this| {
+            if button.pressed {
+                this.bg(color::selected_bg()).text_color(color::text())
+            } else {
+                this.hover(|this| this.bg(color::hover_bg()).text_color(color::text()))
+            }
+        })
+        // While what it opened is showing, the label would only cover it.
+        .when(!button.pressed, |this| {
+            this.tooltip(Tooltip::above_status_bar(button.tooltip))
+        })
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(button.text)
+        .child(
+            canvas(move |drawn, _, _| bounds.set(drawn), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
 }
 
 #[cfg(test)]

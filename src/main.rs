@@ -128,7 +128,8 @@ fn load_boot(args: Vec<PathBuf>) -> Boot {
         active_body = Some(if record.has_buffer {
             TabBody::Buffer(store.read_buffer(&record.id))
         } else if let Some(path) = &record.path {
-            TabBody::File(document::read_file(path, default_line_ending))
+            let encoding = record.encoding_picked.then_some(record.encoding);
+            TabBody::File(document::read_file(path, encoding, default_line_ending))
         } else {
             TabBody::Buffer(Ok(String::new()))
         });
@@ -137,7 +138,7 @@ fn load_boot(args: Vec<PathBuf>) -> Boot {
     let cli_files = args
         .into_iter()
         .map(|path| {
-            let result = document::read_file(&path, default_line_ending);
+            let result = document::read_file(&path, None, default_line_ending);
             (path, result)
         })
         .collect();

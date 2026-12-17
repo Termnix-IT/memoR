@@ -37,7 +37,7 @@ impl MemorWindow {
     }
 
     /// `path` is the tab's file, if it has one.
-    fn ready_body(
+    pub(super) fn ready_body(
         &mut self,
         id: &str,
         path: Option<&Path>,
@@ -88,11 +88,12 @@ impl MemorWindow {
         let active = file.active.min(file.tabs.len().saturating_sub(1));
         let mut active_body = active_body;
         let mut dropped = Vec::new();
+        let mut lossy = Vec::new();
         for (index, record) in file.tabs.into_iter().enumerate() {
             let mut tab = Tab::new(
                 record.id,
                 record.path,
-                record.bom,
+                record.encoding,
                 record.line_ending,
                 Body::Unloaded {
                     from_buffer: record.has_buffer,
@@ -100,6 +101,8 @@ impl MemorWindow {
                 },
             );
             tab.dirty = record.dirty;
+            tab.encoding_picked = record.encoding_picked;
+            tab.lossy = record.lossy;
             if index == active {
                 match active_body.take() {
                     Some(BootBody::Buffer(Ok(text))) => {
@@ -114,8 +117,10 @@ impl MemorWindow {
                     }
                     Some(BootBody::Buffer(Err(_))) => tab.body = Body::Unreadable,
                     Some(BootBody::File(Ok(decoded))) => {
-                        tab.bom = decoded.bom;
-                        tab.line_ending = decoded.line_ending;
+                        tab.take_format(&decoded);
+                        if decoded.lossy {
+                            lossy.push((tab.path.clone().unwrap_or_default(), tab.encoding));
+                        }
                         tab.body = self.ready_body(
                             &tab.id,
                             tab.path.as_deref(),
@@ -140,6 +145,9 @@ impl MemorWindow {
         for (path, error) in dropped {
             self.show_open_error(&path, &error, cx);
         }
+        for (path, encoding) in lossy {
+            self.show_lossy_notice(&path, encoding, cx);
+        }
     }
 
     pub(super) fn push_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -151,8 +159,10 @@ impl MemorWindow {
             self.active + 1
         };
         let line_ending = self.default_line_ending;
-        self.tabs
-            .insert(insert_at, Tab::new(id, None, false, line_ending, body));
+        self.tabs.insert(
+            insert_at,
+            Tab::new(id, None, Encoding::Utf8, line_ending, body),
+        );
         self.active = insert_at;
     }
 
@@ -170,9 +180,13 @@ impl MemorWindow {
             return;
         }
         self.last_dir = path.parent().map(Path::to_path_buf);
+        if decoded.lossy {
+            self.show_lossy_notice(&path, decoded.encoding, cx);
+        }
         let id = self.new_tab_id();
         let body = self.ready_body(&id, Some(&path), &decoded.text, 0, window, cx);
-        let tab = Tab::new(id, Some(path), decoded.bom, decoded.line_ending, body);
+        let mut tab = Tab::new(id, Some(path), decoded.encoding, decoded.line_ending, body);
+        tab.lossy = decoded.lossy;
         let reuse = self.tabs.get(self.active).is_some_and(|tab| {
             tab.path.is_none()
                 && !tab.dirty
@@ -239,6 +253,7 @@ impl MemorWindow {
         };
         let store = self.store.clone();
         let path = tab.path.clone();
+        let encoding = tab.read_encoding();
         let default_line_ending = self.default_line_ending;
         let buffer_id = id.clone();
         let read = cx.background_spawn(async move {
@@ -248,7 +263,7 @@ impl MemorWindow {
                     None => Err(std::io::Error::other("no session")),
                 }),
                 (false, Some(path)) => {
-                    BootBody::File(document::read_file(&path, default_line_ending))
+                    BootBody::File(document::read_file(&path, encoding, default_line_ending))
                 }
                 (false, None) => BootBody::Buffer(Ok(String::new())),
             }
@@ -287,9 +302,12 @@ impl MemorWindow {
             BootBody::File(Ok(decoded)) => {
                 let body = self.ready_body(id, path.as_deref(), &decoded.text, cursor, window, cx);
                 let tab = &mut self.tabs[index];
-                tab.bom = decoded.bom;
-                tab.line_ending = decoded.line_ending;
+                tab.take_format(&decoded);
                 tab.body = body;
+                if decoded.lossy {
+                    let encoding = tab.encoding;
+                    self.show_lossy_notice(path.as_deref().unwrap_or(Path::new("")), encoding, cx);
+                }
             }
             BootBody::File(Err(error)) => {
                 // A clean file tab whose file is gone: nothing unsaved is lost by closing it.

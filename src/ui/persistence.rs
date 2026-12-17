@@ -38,7 +38,9 @@ impl MemorWindow {
                     path: tab.path.clone(),
                     dirty: tab.dirty,
                     has_buffer: tab.has_buffer() || matches!(tab.body, Body::Unreadable),
-                    bom: tab.bom,
+                    encoding: tab.encoding,
+                    encoding_picked: tab.encoding_picked,
+                    lossy: tab.lossy,
                     line_ending: tab.line_ending,
                     cursor,
                 }

@@ -3,7 +3,9 @@
 //! GPUI's native Windows dialog is light and always titled "Warning" in English, which
 //! glares against the dark UI. `init` routes every `window.prompt` through this view instead.
 //! Keys: Enter or Space picks the highlighted button, Escape picks the cancel button,
-//! and Tab or the arrow keys move the highlight.
+//! and Tab or the arrow keys move the highlight. The highlight starts on the `Ok` button,
+//! the recommended answer. A dialog whose answers lose something passes them as `Other`
+//! instead, so nothing is recommended and the highlight starts on cancel.
 
 use gpui::{
     App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
@@ -38,7 +40,13 @@ fn build(
         primary: buttons
             .iter()
             .position(|button| matches!(button, PromptButton::Ok(_))),
-        selected: 0,
+        // Enter starts on the recommended answer. A dialog without one asks before something
+        // that cannot be undone, so Enter starts on cancel there.
+        selected: buttons
+            .iter()
+            .position(|button| matches!(button, PromptButton::Ok(_)))
+            .or_else(|| buttons.iter().position(PromptButton::is_cancel))
+            .unwrap_or(0),
         focus: cx.focus_handle(),
     });
     handle.with_view(view, window, cx)
@@ -51,7 +59,7 @@ struct Dialog {
     cancel: Option<usize>,
     /// The recommended answer, which stays a shade brighter wherever the highlight is.
     primary: Option<usize>,
-    /// The button Enter would press. Starts on the first one, the main action.
+    /// The button Enter would press.
     selected: usize,
     focus: FocusHandle,
 }

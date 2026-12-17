@@ -96,6 +96,11 @@ pub mod color {
     pub fn toggle_on_border() -> Rgba {
         rgb(0x555555)
     }
+    /// The border of a list that opens over the text, such as the encoding list: the same
+    /// step lighter as the search bar's, for the same reason.
+    pub fn menu_border() -> Rgba {
+        find_bar_border()
+    }
 }
 
 /// Fixed layout sizes in logical pixels.
@@ -175,6 +180,22 @@ pub mod size {
     pub const FIND_BUTTON: Pixels = px(26.);
     pub const TOOLTIP_PADDING_X: Pixels = px(8.);
     pub const TOOLTIP_PADDING_Y: Pixels = px(4.);
+    /// A status bar item that can be clicked, such as the encoding. Its padding hangs into
+    /// the gaps around it, so the text stays where a plain item's would be.
+    pub const STATUS_BUTTON_HEIGHT: Pixels = px(18.);
+    pub const STATUS_BUTTON_PADDING_X: Pixels = px(6.);
+    /// The encoding list that opens above the status bar.
+    pub const MENU_WIDTH: Pixels = px(248.);
+    pub const MENU_PADDING: Pixels = px(4.);
+    pub const MENU_ROW_HEIGHT: Pixels = px(26.);
+    pub const MENU_ROW_PADDING_X: Pixels = px(8.);
+    pub const MENU_RADIUS: Pixels = px(6.);
+    /// Space inside the frame of a two-way switch, around and between its answers.
+    pub const SEGMENT_INSET: Pixels = px(2.);
+    /// The gap between the status bar item and the list above it.
+    pub const MENU_OFFSET: Pixels = px(4.);
+    /// The space between the check mark's column and the encoding name.
+    pub const MENU_CHECK_GAP: Pixels = px(8.);
 }
 
 /// UI text sizes in logical pixels (body text lives in [`Theme`] because config can change it).

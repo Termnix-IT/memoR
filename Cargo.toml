@@ -19,6 +19,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 ignore = "0.4"
+# Shift_JIS and EUC-JP files, and decoding UTF-16. See DESIGN.md "採用するクレート".
+encoding_rs = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 # Already in the tree through gpui; used directly to keep the native title bar dark.

@@ -13,9 +13,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::document::{self, LineEnding};
+use crate::document::{self, Encoding, LineEnding};
 
-pub const SESSION_VERSION: u32 = 1;
+pub const SESSION_VERSION: u32 = 2;
+/// Version 1 had `bom` where version 2 has `encoding`; it is still read.
+const OLDEST_VERSION: u32 = 1;
 const SESSION_FILE: &str = "session.json";
 const BUFFERS_DIR: &str = "buffers";
 const LOCK_FILE: &str = "lock";
@@ -39,6 +41,7 @@ fn shown() -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "StoredTabRecord")]
 pub struct TabRecord {
     /// Made by the UI from ASCII letters, digits and `-`; names `buffers\<id>.txt`.
     pub id: String,
@@ -48,10 +51,55 @@ pub struct TabRecord {
     pub dirty: bool,
     /// The tab's text is in `buffers\<id>.txt` (untitled or dirty tabs).
     pub has_buffer: bool,
-    pub bom: bool,
+    pub encoding: Encoding,
+    /// The user picked `encoding`, so the file is read in it instead of being guessed again.
+    pub encoding_picked: bool,
+    /// Part of the file did not decode, so saving over it loses those bytes.
+    pub lossy: bool,
     pub line_ending: LineEnding,
     /// Caret position as a UTF-8 byte offset.
     pub cursor: usize,
+}
+
+/// A [`TabRecord`] as read from `session.json`, where version 1 has `bom` in place of
+/// `encoding` and lacks the fields added since.
+#[derive(serde::Deserialize)]
+struct StoredTabRecord {
+    id: String,
+    path: Option<PathBuf>,
+    dirty: bool,
+    has_buffer: bool,
+    #[serde(default)]
+    encoding: Option<Encoding>,
+    #[serde(default)]
+    bom: bool,
+    #[serde(default)]
+    encoding_picked: bool,
+    #[serde(default)]
+    lossy: bool,
+    line_ending: LineEnding,
+    cursor: usize,
+}
+
+impl From<StoredTabRecord> for TabRecord {
+    fn from(stored: StoredTabRecord) -> Self {
+        let encoding = stored.encoding.unwrap_or(if stored.bom {
+            Encoding::Utf8Bom
+        } else {
+            Encoding::Utf8
+        });
+        Self {
+            id: stored.id,
+            path: stored.path,
+            dirty: stored.dirty,
+            has_buffer: stored.has_buffer,
+            encoding,
+            encoding_picked: stored.encoding_picked,
+            lossy: stored.lossy,
+            line_ending: stored.line_ending,
+            cursor: stored.cursor,
+        }
+    }
 }
 
 pub enum BufferContent {
@@ -138,14 +186,10 @@ impl SessionStore {
             Err(error) => return Err(LoadError::Io(error)),
         };
         let reason = match serde_json::from_slice::<SessionFile>(&bytes) {
-            Ok(file)
-                if file.version == SESSION_VERSION && file.tabs.iter().all(|t| valid_id(&t.id)) =>
-            {
-                return Ok(Some(file));
-            }
-            Ok(file) if file.version != SESSION_VERSION => {
+            Ok(file) if !(OLDEST_VERSION..=SESSION_VERSION).contains(&file.version) => {
                 format!("unsupported version {}", file.version)
             }
+            Ok(file) if file.tabs.iter().all(|t| valid_id(&t.id)) => return Ok(Some(file)),
             Ok(_) => "invalid tab id".to_string(),
             Err(error) => error.to_string(),
         };
@@ -294,7 +338,9 @@ mod tests {
             path: (!has_buffer).then(|| PathBuf::from(format!("C:\\notes\\{id}.txt"))),
             dirty: false,
             has_buffer,
-            bom: false,
+            encoding: Encoding::Utf8,
+            encoding_picked: false,
+            lossy: false,
             line_ending: LineEnding::Crlf,
             cursor: 3,
         }
@@ -512,7 +558,7 @@ mod tests {
             .unwrap();
         fs::write(
             dir.path().join(SESSION_FILE),
-            r#"{"version":2,"active":0,"sidebar_open":false,"tabs":[]}"#,
+            r#"{"version":3,"active":0,"sidebar_open":false,"tabs":[]}"#,
         )
         .unwrap();
         assert!(matches!(store.load(), Err(LoadError::Corrupt(_))));
@@ -532,6 +578,32 @@ mod tests {
         let loaded = store.load().unwrap().unwrap();
         assert!(!loaded.sidebar_open);
         assert!(loaded.vault_sidebar_open);
+    }
+
+    #[test]
+    fn a_version_1_session_keeps_its_byte_order_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(dir.path().to_path_buf())
+            .unwrap()
+            .unwrap();
+        let tab = |id: &str, bom: bool| {
+            format!(
+                r#"{{"id":"{id}","path":null,"dirty":false,"has_buffer":true,"bom":{bom},"line_ending":"lf","cursor":0}}"#
+            )
+        };
+        fs::write(
+            dir.path().join(SESSION_FILE),
+            format!(
+                r#"{{"version":1,"active":0,"sidebar_open":false,"tabs":[{},{}]}}"#,
+                tab("a", true),
+                tab("b", false)
+            ),
+        )
+        .unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        let encodings: Vec<_> = loaded.tabs.iter().map(|t| t.encoding).collect();
+        assert_eq!(encodings, [Encoding::Utf8Bom, Encoding::Utf8]);
+        assert!(loaded.tabs.iter().all(|t| !t.encoding_picked && !t.lossy));
     }
 
     #[test]

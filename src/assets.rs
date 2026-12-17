@@ -8,6 +8,7 @@ use gpui::{AssetSource, Result, SharedString};
 pub mod icon {
     pub const ARROW_DOWN: &str = "icons/arrow-down.svg";
     pub const ARROW_UP: &str = "icons/arrow-up.svg";
+    pub const CHECK: &str = "icons/check.svg";
     pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
     pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
     pub const FILE_MARKDOWN: &str = "icons/file-markdown.svg";
@@ -31,6 +32,7 @@ macro_rules! files {
 const FILES: &[(&str, &[u8])] = files![
     "icons/arrow-down.svg",
     "icons/arrow-up.svg",
+    "icons/check.svg",
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
     "icons/file-markdown.svg",
@@ -78,6 +80,7 @@ mod tests {
     #[test]
     fn every_icon_is_built_in() {
         for path in [
+            icon::CHECK,
             icon::CHEVRON_DOWN,
             icon::CHEVRON_RIGHT,
             icon::FILE_MARKDOWN,

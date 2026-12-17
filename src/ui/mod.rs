@@ -1,7 +1,9 @@
 //! Main window: its state, actions, key bindings, notices and layout. The window's methods
-//! are split by topic into `tabs`, `files`, `persistence`, `tree` and `quick_open`.
+//! are split by topic into `tabs`, `files`, `persistence`, `tree`, `quick_open` and
+//! `encoding_menu`.
 
 pub mod editor;
+mod encoding_menu;
 mod files;
 mod find_bar;
 mod persistence;
@@ -15,7 +17,10 @@ mod tabs;
 mod tooltip;
 mod tree;
 
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,17 +33,18 @@ use gpui::{
 };
 
 use crate::config::ConfigStatus;
-use crate::document::{LineEnding, OpenError};
+use crate::document::{Decoded, Encoding, LineEnding, OpenError};
 use crate::session::SessionStore;
 use crate::theme::{Theme, color, size as dims, text};
 use crate::workspace;
 use crate::{Boot, SessionAccess, Vault};
 use editor::Editor;
+use encoding_menu::EncodingMenu;
 use files::file_label;
 use find_bar::FindBar;
 use quick_open::QuickOpen;
 use sidebar::Sidebar;
-use status_bar::{Notice, StatusBar, group_digits};
+use status_bar::{Notice, StatusBar, StatusButton, StatusItem, group_digits};
 use tab_bar::{Breadcrumb, TabBar, TabItem};
 use tree::Tree;
 
@@ -161,18 +167,27 @@ struct Tab {
     /// Stable across sessions; names the tab's buffer file.
     id: String,
     path: Option<PathBuf>,
-    bom: bool,
+    encoding: Encoding,
+    /// The user picked `encoding`, so the file is read in it instead of being guessed again.
+    encoding_picked: bool,
+    /// Part of the file did not decode and shows as U+FFFD, so saving over it loses those
+    /// bytes.
+    lossy: bool,
     line_ending: LineEnding,
     /// Has changes that are not in the file on disk.
     dirty: bool,
     /// Bumped on every edit, so a save that raced with typing does not clear `dirty`.
     version: u64,
+    /// Bumped when the file is read again in place of the text, so a save that took the old
+    /// text leaves the tab alone afterwards.
+    generation: u64,
     body: Body,
-    /// Numbers this tab's saves in the order their text was taken.
-    save_requests: u64,
-    /// The file and save number this tab last wrote. Held while writing, so saves of one tab
-    /// run one at a time and an older save never lands after a newer one.
-    last_write: Arc<Mutex<Option<(String, u64)>>>,
+    /// The number of the latest save that took this tab's text. Only that save updates the
+    /// tab when it ends.
+    last_save: u64,
+    /// Saves of this tab whose text is taken but not yet written. Reading the file again
+    /// waits for them, or it would show the file as it was before.
+    writing: Rc<Cell<usize>>,
     /// Closing was asked for before the text was loaded; ask again once it is.
     close_requested: bool,
 }
@@ -199,20 +214,23 @@ impl Tab {
     fn new(
         id: String,
         path: Option<PathBuf>,
-        bom: bool,
+        encoding: Encoding,
         line_ending: LineEnding,
         body: Body,
     ) -> Self {
         Self {
             id,
             path,
-            bom,
+            encoding,
+            encoding_picked: false,
+            lossy: false,
             line_ending,
             dirty: false,
             version: 0,
+            generation: 0,
             body,
-            save_requests: 0,
-            last_write: Arc::default(),
+            last_save: 0,
+            writing: Rc::default(),
             close_requested: false,
         }
     }
@@ -235,6 +253,18 @@ impl Tab {
     fn has_buffer(&self) -> bool {
         self.dirty || self.path.is_none()
     }
+
+    /// The encoding to read the file in: the one the user picked, or `None` to guess.
+    fn read_encoding(&self) -> Option<Encoding> {
+        self.encoding_picked.then_some(self.encoding)
+    }
+
+    /// Takes on how a file that was just read is stored.
+    fn take_format(&mut self, decoded: &Decoded) {
+        self.encoding = decoded.encoding;
+        self.line_ending = decoded.line_ending;
+        self.lossy = decoded.lossy;
+    }
 }
 
 pub struct MemorWindow {
@@ -250,6 +280,9 @@ pub struct MemorWindow {
     /// Numbers folder reads, so only the newest read of a folder is kept.
     tree_reads: u64,
     quick_open: Option<(Entity<QuickOpen>, Subscription)>,
+    encoding_menu: Option<(Entity<EncodingMenu>, Subscription)>,
+    /// Where the status bar last drew the encoding, which the encoding list opens above.
+    encoding_anchor: Rc<Cell<Bounds<Pixels>>>,
     /// The search bar, made the first time it opens. It is kept while closed, with its query
     /// for F3.
     find: Option<FindBar>,
@@ -272,6 +305,12 @@ pub struct MemorWindow {
     notice_timer: Option<Task<()>>,
     /// Folder for the next open or save dialog.
     last_dir: Option<PathBuf>,
+    /// Numbers saves in the order their text was taken, across all tabs.
+    save_serial: u64,
+    /// For each file, the number of the save that last wrote it. Held while writing, so
+    /// saves run one at a time and older text never lands after newer text, even from a tab
+    /// that has closed since or another tab showing the same file.
+    written: Arc<Mutex<HashMap<String, u64>>>,
     closing: bool,
     closed: bool,
     window_title: String,
@@ -368,6 +407,8 @@ impl MemorWindow {
             tree_stale: true,
             tree_reads: 0,
             quick_open: None,
+            encoding_menu: None,
+            encoding_anchor: Rc::default(),
             find: None,
             vault_files: None,
             vault_scan: None,
@@ -383,6 +424,8 @@ impl MemorWindow {
             notice: None,
             notice_timer: None,
             last_dir: None,
+            save_serial: 0,
+            written: Arc::default(),
             closing: false,
             closed: false,
             window_title: String::new(),
@@ -436,8 +479,8 @@ impl MemorWindow {
     fn show_open_error(&mut self, path: &Path, error: &OpenError, cx: &mut Context<Self>) {
         let name = file_label(path);
         let message = match error {
-            OpenError::NotUtf8 => {
-                format!("「{name}」はUTF-8ではないため、開けませんでした。")
+            OpenError::NotText => {
+                format!("「{name}」はテキストファイルではないため、開けませんでした。")
             }
             OpenError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 format!("「{name}」が見つかりませんでした。")
@@ -517,15 +560,29 @@ impl Render for MemorWindow {
         let theme = Theme::global(cx);
         let active = self.tabs.get(self.active);
 
-        let mut status: Vec<SharedString> = Vec::new();
+        let mut status: Vec<StatusItem> = Vec::new();
         if let Some(tab) = active {
+            let encoding = SharedString::from(tab.encoding.label());
             if let Some(editor) = tab.editor() {
                 let stats = editor.read(cx).stats();
-                status.push(format!("{} 文字", group_digits(stats.chars)).into());
-                status.push(format!("{} 行", group_digits(stats.lines)).into());
+                status
+                    .push(SharedString::from(format!("{} 文字", group_digits(stats.chars))).into());
+                status.push(SharedString::from(format!("{} 行", group_digits(stats.lines))).into());
+                let this = cx.entity();
+                status.push(StatusItem::Button(StatusButton {
+                    id: "status-encoding",
+                    text: encoding,
+                    tooltip: "文字コードを選ぶ",
+                    pressed: self.encoding_menu.is_some(),
+                    bounds: self.encoding_anchor.clone(),
+                    on_click: Rc::new(move |window, cx| {
+                        this.update(cx, |this, cx| this.toggle_encoding_menu(window, cx));
+                    }),
+                }));
+            } else {
+                status.push(encoding.into());
             }
-            status.push(if tab.bom { "UTF-8 BOM" } else { "UTF-8" }.into());
-            status.push(tab.line_ending.label().into());
+            status.push(SharedString::from(tab.line_ending.label()).into());
         }
         let notice = self.notice.clone().or_else(|| self.standing_notice.clone());
 
@@ -654,6 +711,7 @@ impl Render for MemorWindow {
                     .child(StatusBar::new(notice, status)),
             )
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
+            .children(self.encoding_menu.as_ref().map(|(view, _)| view.clone()))
     }
 }
 
