@@ -104,6 +104,11 @@ pub mod size {
     pub const WINDOW_HEIGHT: Pixels = px(680.);
     pub const WINDOW_MIN_WIDTH: Pixels = px(480.);
     pub const WINDOW_MIN_HEIGHT: Pixels = px(320.);
+    /// Room kept above the window's content for the standard Windows title bar, which is about
+    /// 31px tall at every display scale and is not part of the bounds GPUI places.
+    pub const WINDOW_TITLEBAR_ALLOWANCE: Pixels = px(32.);
+    /// The smallest gap left between the first window and the edges of the screen's work area.
+    pub const WINDOW_SCREEN_MARGIN: Pixels = px(8.);
     pub const DIALOG_WIDTH: Pixels = px(360.);
     pub const DIALOG_PADDING: Pixels = px(20.);
     pub const DIALOG_RADIUS: Pixels = px(8.);

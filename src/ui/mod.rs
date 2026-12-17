@@ -22,7 +22,7 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render,
     ScrollHandle, SharedString, Size, Styled as _, Subscription, Svg, Task, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, actions, div, prelude::FluentBuilder, size, svg,
+    Window, WindowBounds, WindowOptions, actions, div, point, prelude::FluentBuilder, size, svg,
 };
 
 use crate::config::ConfigStatus;
@@ -86,8 +86,38 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
+/// Where the window first opens: the default size, shrunk when the screen's work area is too
+/// small to show it whole, and centered in that area. GPUI places the window's content and Windows
+/// adds the title bar above it, so room for the title bar is kept as well; without it, a 1080p
+/// screen at 150% scale would push the title bar above the top of the screen, where it cannot be
+/// dragged, and hide the status bar behind the taskbar.
+fn initial_window_bounds(work_area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let titlebar = dims::WINDOW_TITLEBAR_ALLOWANCE;
+    let margin = dims::WINDOW_SCREEN_MARGIN;
+    let room_width = work_area.size.width - margin * 2.;
+    let room_height = work_area.size.height - titlebar - margin * 2.;
+    let window_size = size(
+        dims::WINDOW_WIDTH
+            .min(room_width)
+            .max(dims::WINDOW_MIN_WIDTH),
+        dims::WINDOW_HEIGHT
+            .min(room_height)
+            .max(dims::WINDOW_MIN_HEIGHT),
+    );
+    // Center the title bar and the content together, so the content sits half a bar lower.
+    let center = work_area.center();
+    let origin = point(
+        center.x - window_size.width * 0.5,
+        center.y + titlebar * 0.5 - window_size.height * 0.5,
+    );
+    Bounds::new(origin, window_size)
+}
+
 pub fn open_main_window(boot: Boot, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(dims::WINDOW_WIDTH, dims::WINDOW_HEIGHT), cx);
+    let bounds = match cx.primary_display() {
+        Some(display) => initial_window_bounds(display.visible_bounds()),
+        None => Bounds::centered(None, size(dims::WINDOW_WIDTH, dims::WINDOW_HEIGHT), cx),
+    };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(dims::WINDOW_MIN_WIDTH, dims::WINDOW_MIN_HEIGHT)),
@@ -588,5 +618,55 @@ impl Render for MemorWindow {
                     .child(StatusBar::new(notice, status)),
             )
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Bounds, point, px, size};
+
+    use super::initial_window_bounds;
+    use crate::theme::size as dims;
+
+    #[test]
+    fn a_roomy_work_area_gets_the_default_size_centered_with_the_title_bar() {
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1032.)));
+        let bounds = initial_window_bounds(area);
+        assert_eq!(bounds.size, size(dims::WINDOW_WIDTH, dims::WINDOW_HEIGHT));
+        assert_eq!(bounds.origin, point(px(480.), px(192.)));
+    }
+
+    #[test]
+    fn a_small_work_area_shrinks_the_window_so_the_title_bar_stays_on_screen() {
+        // A 1920x1080 screen at 150% scale with the taskbar at the bottom.
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(672.)));
+        let bounds = initial_window_bounds(area);
+        assert_eq!(bounds.size.width, dims::WINDOW_WIDTH);
+        assert_eq!(bounds.size.height, px(624.));
+        let titlebar_top = bounds.origin.y - dims::WINDOW_TITLEBAR_ALLOWANCE;
+        assert_eq!(titlebar_top, dims::WINDOW_SCREEN_MARGIN);
+        assert_eq!(bounds.bottom(), area.bottom() - dims::WINDOW_SCREEN_MARGIN);
+    }
+
+    #[test]
+    fn the_window_follows_a_work_area_that_does_not_start_at_zero() {
+        // A second screen to the left, with the taskbar at the top.
+        let area = Bounds::new(point(px(-1280.), px(48.)), size(px(1280.), px(672.)));
+        let bounds = initial_window_bounds(area);
+        assert_eq!(
+            bounds.origin.x,
+            px(-1280.) + (px(1280.) - dims::WINDOW_WIDTH) * 0.5
+        );
+        assert_eq!(bounds.origin.y - dims::WINDOW_TITLEBAR_ALLOWANCE, px(56.));
+    }
+
+    #[test]
+    fn the_window_never_shrinks_below_its_minimum_size() {
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(300.)));
+        let bounds = initial_window_bounds(area);
+        assert_eq!(
+            bounds.size,
+            size(dims::WINDOW_MIN_WIDTH, dims::WINDOW_MIN_HEIGHT)
+        );
     }
 }

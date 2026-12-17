@@ -4,12 +4,12 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, Styled as _, Subscription, UniformListScrollHandle, Window, div, px, relative,
-    transparent_black,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    ParentElement as _, Render, Styled as _, Subscription, UniformListScrollHandle, Window, div,
+    px, relative, transparent_black,
 };
 use gpui_base::input::{
-    Escape, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp, RopeExt as _,
+    Escape, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp, Redo, RopeExt as _,
     TextDecoration, Textarea, TextareaState,
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
@@ -17,10 +17,20 @@ use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 use crate::markdown;
 use crate::theme::{Theme, color, size, text};
 
+/// The key context gpui-base gives its text fields. gpui-base keeps the name private, so it is
+/// repeated here; a gpui-base upgrade that renames it would leave Ctrl+Shift+Z unbound.
+const TEXT_FIELD_CONTEXT: &str = "Input";
+
 /// Sets up gpui-base. Its scrollbars, the editor's included, get a transparent track and a
 /// thumb in memoR's colors; gpui-base's own thumb is nearly invisible on the dark chrome.
 pub fn init(cx: &mut App) {
     gpui_base::init(cx);
+    // gpui-base binds Ctrl+Y to redo on Windows; DESIGN.md also promises Ctrl+Shift+Z.
+    cx.bind_keys([KeyBinding::new(
+        "ctrl-shift-z",
+        Redo,
+        Some(TEXT_FIELD_CONTEXT),
+    )]);
     let theme = BaseTheme::global_mut(cx);
     let scrollbar = std::mem::take(&mut theme.scrollbar);
     let clear = transparent_black();
