@@ -50,10 +50,13 @@ impl MemorWindow {
         let markdown = path.is_some_and(markdown::is_markdown);
         let editor = cx.new(|cx| Editor::new(text, cursor, soft_wrap, markdown, window, cx));
         let id = id.to_string();
-        let subscription = cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
-            let EditorEvent::Changed = event;
-            this.on_edited(&id, cx);
-        });
+        let subscription = cx.subscribe(
+            &editor,
+            move |this, _, event: &EditorEvent, cx| match event {
+                EditorEvent::Changed => this.on_edited(&id, cx),
+                EditorEvent::Escaped => this.hide_find(cx),
+            },
+        );
         Body::Ready {
             editor,
             _subscription: subscription,

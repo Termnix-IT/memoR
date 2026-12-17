@@ -2,15 +2,17 @@
 //! module that calls gpui-base APIs, so a gpui-base upgrade only has to be absorbed here
 //! (see DESIGN.md §5).
 
+use std::ops::Range;
+
 use gpui::{
     AnyElement, App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
-    ParentElement as _, Render, Styled as _, Subscription, UniformListScrollHandle, Window, div,
-    px, relative, transparent_black,
+    HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    ParentElement as _, Pixels, Render, Styled as _, Subscription, UnderlineStyle,
+    UniformListScrollHandle, Window, div, px, relative, transparent_black,
 };
 use gpui_base::input::{
-    Escape, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp, Redo, RopeExt as _,
-    TextDecoration, Textarea, TextareaState,
+    Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
+    OutdentInline, Redo, Replace, RopeExt as _, Search, TextDecoration, Textarea, TextareaState,
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 
@@ -61,14 +63,34 @@ pub struct TextStats {
 pub enum EditorEvent {
     /// The text changed; stats were recomputed.
     Changed,
+    /// Escape was pressed in the text. The editor handles it too; the window closes its
+    /// search bar.
+    Escaped,
 }
+
+/// Where a search stands in one editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchStatus {
+    /// Index of the current match, `None` without matches.
+    pub current: Option<usize>,
+    pub total: usize,
+}
+
+/// Making a match current costs gpui-base one comparison of the whole text per match passed
+/// on the way. Past this many, the match is still selected, but the count shows the match
+/// gpui-base had as current.
+const MATCH_STEP_LIMIT: usize = 1_000;
 
 pub struct Editor {
     input: Entity<TextareaState>,
     stats: TextStats,
     /// Markdown headings are tinted.
     markdown: bool,
-    /// The text has heading decorations, so clearing them needs a call.
+    /// Heading decorations from the last scan, so moving to another match does not rescan.
+    headings: Vec<TextDecoration>,
+    /// The current search match, drawn brighter and underlined.
+    current_match: Option<Range<usize>>,
+    /// The text has decorations, so clearing them needs a call.
     decorated: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -104,6 +126,8 @@ impl Editor {
         let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.refresh_stats(cx);
+                // gpui-base has found the matches again by now, and the current one may differ.
+                this.current_match = current_match(this.input.read(cx));
                 this.refresh_headings(cx);
                 cx.emit(EditorEvent::Changed);
             }
@@ -124,6 +148,8 @@ impl Editor {
             input,
             stats: TextStats::default(),
             markdown,
+            headings: Vec::new(),
+            current_match: None,
             decorated: false,
             _subscriptions: vec![subscription],
         };
@@ -154,6 +180,135 @@ impl Editor {
         self.input.read(cx).focus_handle(cx).focus(window, cx);
     }
 
+    /// The selected text, when it is not empty and stays on one line: what Ctrl+F searches for.
+    pub fn selection_for_search(&self, cx: &App) -> Option<String> {
+        let selected = self.input.read(cx).selected_text().to_string();
+        (!selected.is_empty() && !selected.contains('\n')).then_some(selected)
+    }
+
+    /// Highlights the matches of `query`, or ends the search when it is empty. The caret does
+    /// not move; [`Editor::select_match_from_caret`] moves it to a match.
+    pub fn set_search(&mut self, query: &str, case_sensitive: bool, cx: &mut Context<Self>) {
+        self.input.update(cx, |state, cx| {
+            if query.is_empty() {
+                state.close_search(cx);
+            } else {
+                state.set_search_query(query, !case_sensitive, cx);
+            }
+        });
+        self.sync_current_match(cx);
+    }
+
+    /// Selects the first match that starts at or after the start of the selection, wrapping
+    /// to the first match, and makes it the current one. Typing in the search field calls
+    /// this, so the search moves on from where the user was rather than from the top of the
+    /// view.
+    pub fn select_match_from_caret(&mut self, cx: &mut Context<Self>) {
+        self.input.update(cx, |state, cx| {
+            let from = state.selected_range().start;
+            select_match_at_or_after(state, from, cx);
+        });
+        self.sync_current_match(cx);
+    }
+
+    /// Selects the next match after the selection, or the previous one before it, wrapping
+    /// around the text. Returns whether there was a match.
+    pub fn select_adjacent_match(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let found = self.input.update(cx, |state, cx| {
+            let selection = state.selected_range();
+            let ranges = state.search_session().matcher.matched_ranges();
+            let Some(target) = adjacent_match(&ranges, &selection, forward) else {
+                return false;
+            };
+            go_to_match(state, target, cx);
+            true
+        });
+        self.sync_current_match(cx);
+        found
+    }
+
+    /// Replaces the selected match, as one step of undo, and selects the next one. When the
+    /// selection is not a match, only selects the match at or after it, so nothing changes
+    /// that the user has not seen. Returns whether text was replaced.
+    pub fn replace_match(
+        &mut self,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let replaced = self.input.update(cx, |state, cx| {
+            let selection = state.selected_range();
+            let ranges = state.search_session().matcher.matched_ranges();
+            if is_match(&ranges, &selection) {
+                state.replace(replacement.to_string(), window, cx);
+                // Move on from the end of the new text, so a replacement that contains the
+                // query, such as "a" to "aa", is not matched and replaced again.
+                select_match_at_or_after(state, selection.start + replacement.len(), cx);
+                true
+            } else {
+                select_match_at_or_after(state, selection.start, cx);
+                false
+            }
+        });
+        self.sync_current_match(cx);
+        replaced
+    }
+
+    /// Replaces every match as one step of undo. Returns how many were replaced.
+    pub fn replace_all_matches(
+        &mut self,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let count = self.input.update(cx, |state, cx| {
+            state.replace_all_search_matches(replacement, window, cx)
+        });
+        self.sync_current_match(cx);
+        count
+    }
+
+    /// Hides the match highlights. The query stays, for F3.
+    pub fn end_search(&mut self, cx: &mut Context<Self>) {
+        self.input.update(cx, |state, cx| state.close_search(cx));
+        self.sync_current_match(cx);
+    }
+
+    /// Redraws the current match after gpui-base moved it.
+    fn sync_current_match(&mut self, cx: &mut Context<Self>) {
+        let current = current_match(self.input.read(cx));
+        if current != self.current_match {
+            self.current_match = current;
+            self.apply_decorations(cx);
+        }
+    }
+
+    /// Scrolls the text down when the caret, as drawn in the last frame, lies within the top
+    /// `covered` of the editor, where the search bar floats over the text. gpui-base only
+    /// keeps the caret inside the editor, so a match it scrolled to can end up under the bar.
+    pub fn reveal_caret_below(&mut self, covered: Pixels, cx: &mut Context<Self>) {
+        self.input.update(cx, |state, cx| {
+            let Some(geometry) = state.prepaint_caret_geometry() else {
+                return;
+            };
+            let top = geometry.input_bounds().top();
+            let caret = geometry.cursor_bounds();
+            // A caret scrolled out above the editor is not under the bar.
+            if caret.top() < top + covered && caret.bottom() > top {
+                let shift = top + covered - caret.top() + geometry.line_height();
+                state.scroll_by_y_f64(f64::from(f32::from(shift)), cx);
+            }
+        });
+    }
+
+    pub fn search_status(&self, cx: &App) -> SearchStatus {
+        let matcher = &self.input.read(cx).search_session().matcher;
+        SearchStatus {
+            current: matcher.current(),
+            total: matcher.len(),
+        }
+    }
+
     /// Saving under another name can turn a file into Markdown or out of it.
     pub fn set_markdown(&mut self, markdown: bool, cx: &mut Context<Self>) {
         if self.markdown != markdown {
@@ -169,33 +324,42 @@ impl Editor {
     /// stay plain.
     fn refresh_headings(&mut self, cx: &mut Context<Self>) {
         let buffer = self.input.read(cx).text();
-        let decorations: Vec<TextDecoration> =
-            if self.markdown && buffer.len() <= HEADING_SCAN_LIMIT {
-                let marker = HighlightStyle {
-                    color: Some(color::heading_marker().into()),
-                    ..HighlightStyle::default()
-                };
-                let title = HighlightStyle {
-                    font_weight: Some(text::HEADING_WEIGHT),
-                    ..HighlightStyle::default()
-                };
-                markdown::headings(buffer.chunks(), HEADING_COUNT_LIMIT)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .flat_map(|heading| {
-                        [
-                            TextDecoration::new(heading.marker, marker),
-                            TextDecoration::new(heading.title, title),
-                        ]
-                    })
-                    .filter(|decoration| !decoration.range.is_empty())
-                    .collect()
-            } else {
-                Vec::new()
+        self.headings = if self.markdown && buffer.len() <= HEADING_SCAN_LIMIT {
+            let marker = HighlightStyle {
+                color: Some(color::heading_marker().into()),
+                ..HighlightStyle::default()
             };
+            let title = HighlightStyle {
+                font_weight: Some(text::HEADING_WEIGHT),
+                ..HighlightStyle::default()
+            };
+            markdown::headings(buffer.chunks(), HEADING_COUNT_LIMIT)
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|heading| {
+                    [
+                        TextDecoration::new(heading.marker, marker),
+                        TextDecoration::new(heading.title, title),
+                    ]
+                })
+                .filter(|decoration| !decoration.range.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.apply_decorations(cx);
+    }
+
+    /// Hands the headings and the current match to gpui-base as one set of decorations.
+    fn apply_decorations(&mut self, cx: &mut Context<Self>) {
         // Most edits in a plain text file have nothing to add or clear.
-        if decorations.is_empty() && !self.decorated {
+        if self.headings.is_empty() && self.current_match.is_none() && !self.decorated {
             return;
+        }
+        let mut decorations = self.headings.clone();
+        if let Some(range) = self.current_match.clone() {
+            let at = decorations.partition_point(|decoration| decoration.range.start < range.start);
+            decorations.insert(at, TextDecoration::new(range, current_match_style()));
         }
         self.decorated = !decorations.is_empty();
         self.input
@@ -209,6 +373,133 @@ impl Editor {
         let chars = text.len_chars().saturating_sub(lines - 1);
         self.stats = TextStats { chars, lines };
     }
+}
+
+/// The match gpui-base draws as current, while the search is open.
+fn current_match(state: &TextareaState) -> Option<Range<usize>> {
+    let session = state.search_session();
+    if !session.is_active() {
+        return None;
+    }
+    let matcher = &session.matcher;
+    matcher
+        .current()
+        .and_then(|index| matcher.matched_ranges().get(index).cloned())
+}
+
+/// Brighter text keeps 4.5:1 over the three layers of selection color under a selected
+/// current match, and the underline, in the same color so it shows on those layers too, tells
+/// it from the other matches without relying on shade.
+fn current_match_style() -> HighlightStyle {
+    let color = color::current_match_text().into();
+    HighlightStyle {
+        color: Some(color),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(color),
+            wavy: false,
+        }),
+        ..HighlightStyle::default()
+    }
+}
+
+fn select_match_at_or_after(
+    state: &mut TextareaState,
+    offset: usize,
+    cx: &mut Context<TextareaState>,
+) {
+    let ranges = state.search_session().matcher.matched_ranges();
+    if let Some(target) = match_at_or_after(&ranges, offset) {
+        go_to_match(state, target, cx);
+    }
+}
+
+/// Selects the match at `target`, which scrolls it into view, and makes it the current one
+/// for the count and its highlight. gpui-base offers no way to pick the current match
+/// directly, so this steps through the matches the shorter way round.
+fn go_to_match(state: &mut TextareaState, target: usize, cx: &mut Context<TextareaState>) {
+    let matcher = &state.search_session().matcher;
+    let ranges = matcher.matched_ranges();
+    let (Some(current), Some(range)) = (matcher.current(), ranges.get(target).cloned()) else {
+        return;
+    };
+    let (steps, forward) = match_steps(current, target, ranges.len());
+    if steps <= MATCH_STEP_LIMIT {
+        for _ in 0..steps {
+            if forward {
+                state.next_search_match(cx);
+            } else {
+                state.previous_search_match(cx);
+            }
+        }
+    }
+    state.set_selected_range(range, cx);
+}
+
+// Match ranges are sorted and do not overlap, as gpui-base finds them.
+
+/// The first match that starts at or after `offset`, wrapping to the first match.
+fn match_at_or_after(ranges: &[Range<usize>], offset: usize) -> Option<usize> {
+    (!ranges.is_empty())
+        .then(|| ranges.partition_point(|range| range.start < offset) % ranges.len())
+}
+
+/// The match after the selection, or the one before it, wrapping around the text. A selected
+/// match is passed over in either direction.
+fn adjacent_match(
+    ranges: &[Range<usize>],
+    selection: &Range<usize>,
+    forward: bool,
+) -> Option<usize> {
+    if ranges.is_empty() {
+        return None;
+    }
+    let total = ranges.len();
+    Some(if forward {
+        ranges.partition_point(|range| range.start < selection.end) % total
+    } else {
+        let before = ranges.partition_point(|range| range.end <= selection.start);
+        (before + total - 1) % total
+    })
+}
+
+/// Whether `selection` is exactly one of the matches.
+fn is_match(ranges: &[Range<usize>], selection: &Range<usize>) -> bool {
+    ranges
+        .binary_search_by_key(&selection.start, |range| range.start)
+        .is_ok_and(|index| ranges[index] == *selection)
+}
+
+/// How many steps take the current match to `target` the shorter way round, and whether
+/// they go forward.
+fn match_steps(current: usize, target: usize, total: usize) -> (usize, bool) {
+    let forward = (target + total - current) % total;
+    let backward = (current + total - target) % total;
+    if forward <= backward {
+        (forward, true)
+    } else {
+        (backward, false)
+    }
+}
+
+/// Ctrl+F and Ctrl+H, as gpui-base's fields report them. memoR draws its own search bar, so
+/// its fields leave both keys to the window, which listens with [`on_search_shortcuts`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchShortcut {
+    Find,
+    Replace,
+}
+
+/// Calls `listener` when Ctrl+F or Ctrl+H is pressed in a gpui-base field inside `element`.
+pub fn on_search_shortcuts<E: InteractiveElement>(
+    element: E,
+    listener: impl Fn(SearchShortcut, &mut Window, &mut App) + 'static,
+) -> E {
+    let listener = std::rc::Rc::new(listener);
+    let on_replace = listener.clone();
+    element
+        .on_action(move |_: &Search, window, cx| listener(SearchShortcut::Find, window, cx))
+        .on_action(move |_: &Replace, window, cx| on_replace(SearchShortcut::Replace, window, cx))
 }
 
 fn editor_style() -> InputEditorStyle {
@@ -229,6 +520,8 @@ impl Render for Editor {
         let input = self.input.clone();
         div()
             .size_full()
+            // Escape still reaches the text; the window only listens for it.
+            .capture_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(EditorEvent::Escaped)))
             // The margins look like part of the page, so a click there returns to the text.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 let focus = input.read(cx).focus_handle(cx);
@@ -256,18 +549,24 @@ impl Render for Editor {
 
 pub enum SearchFieldEvent {
     Changed,
-    /// Enter, once any IME composition is committed.
-    Submitted,
+    /// Enter, once any IME composition is committed. `shift` is Shift+Enter.
+    Submitted {
+        shift: bool,
+    },
     Up,
     Down,
+    /// Tab, or Shift+Tab with `back`.
+    Tab {
+        back: bool,
+    },
     /// Escape.
     Cancelled,
     /// Focus moved somewhere else.
     Blurred,
 }
 
-/// The single-line field of the Ctrl+P box. It lives here so that gpui-base's input APIs
-/// stay in this one module.
+/// A single-line field: the one in the Ctrl+P box and the two in the search bar. It lives
+/// here so that gpui-base's input APIs stay in this one module.
 pub struct SearchField {
     input: Entity<InputState>,
     _subscription: Subscription,
@@ -285,7 +584,9 @@ impl SearchField {
         });
         let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.emit(SearchFieldEvent::Changed),
-            InputEvent::PressEnter { .. } => cx.emit(SearchFieldEvent::Submitted),
+            InputEvent::PressEnter { shift, .. } => {
+                cx.emit(SearchFieldEvent::Submitted { shift: *shift })
+            }
             InputEvent::Blur => cx.emit(SearchFieldEvent::Blurred),
             InputEvent::Focus => {}
         });
@@ -305,6 +606,20 @@ impl SearchField {
 
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
         self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Replaces the text without a [`SearchFieldEvent::Changed`] and selects all of it, so
+    /// typing starts over.
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |state, cx| {
+            state.set_value(text.to_string(), window, cx);
+            state.select_all(window, cx);
+        });
+    }
+
+    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |state, cx| state.select_all(window, cx));
     }
 }
 
@@ -326,6 +641,15 @@ impl Render for SearchField {
                 cx.stop_propagation();
                 cx.emit(SearchFieldEvent::Cancelled);
             }))
+            // A single-line field passes Tab on; here it moves between fields.
+            .capture_action(cx.listener(|_, _: &IndentInline, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SearchFieldEvent::Tab { back: false });
+            }))
+            .capture_action(cx.listener(|_, _: &OutdentInline, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SearchFieldEvent::Tab { back: true });
+            }))
             .child(Input::new(&self.input))
     }
 }
@@ -340,5 +664,64 @@ pub fn list_scrollbar(handle: &UniformListScrollHandle, always: bool) -> AnyElem
         scrollbar.mode(ScrollbarMode::Always).into_any_element()
     } else {
         scrollbar.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "ab ab ab": matches of "ab" at 0, 3 and 6.
+    const RANGES: [Range<usize>; 3] = [0..2, 3..5, 6..8];
+
+    #[test]
+    fn match_at_or_after_wraps_to_the_first() {
+        assert_eq!(match_at_or_after(&RANGES, 0), Some(0));
+        assert_eq!(match_at_or_after(&RANGES, 1), Some(1));
+        assert_eq!(match_at_or_after(&RANGES, 3), Some(1));
+        assert_eq!(match_at_or_after(&RANGES, 7), Some(0));
+        assert_eq!(match_at_or_after(&[], 0), None);
+    }
+
+    #[test]
+    fn next_match_passes_over_the_selected_one() {
+        assert_eq!(adjacent_match(&RANGES, &(3..5), true), Some(2));
+        assert_eq!(adjacent_match(&RANGES, &(6..8), true), Some(0));
+        // A caret right at the start of a match finds that match.
+        assert_eq!(adjacent_match(&RANGES, &(3..3), true), Some(1));
+        assert_eq!(adjacent_match(&RANGES, &(4..4), true), Some(2));
+    }
+
+    #[test]
+    fn previous_match_passes_over_the_selected_one() {
+        assert_eq!(adjacent_match(&RANGES, &(3..5), false), Some(0));
+        assert_eq!(adjacent_match(&RANGES, &(0..2), false), Some(2));
+        assert_eq!(adjacent_match(&RANGES, &(5..5), false), Some(1));
+        assert_eq!(adjacent_match(&[], &(0..0), false), None);
+    }
+
+    #[test]
+    fn only_an_exact_match_counts_as_selected() {
+        assert!(is_match(&RANGES, &(3..5)));
+        assert!(!is_match(&RANGES, &(3..4)));
+        assert!(!is_match(&RANGES, &(2..5)));
+        assert!(!is_match(&RANGES, &(3..3)));
+    }
+
+    #[test]
+    fn steps_go_the_shorter_way_round() {
+        assert_eq!(match_steps(0, 0, 5), (0, true));
+        assert_eq!(match_steps(0, 2, 5), (2, true));
+        assert_eq!(match_steps(0, 4, 5), (1, false));
+        assert_eq!(match_steps(4, 0, 5), (1, true));
+        assert_eq!(match_steps(3, 1, 5), (2, false));
+    }
+
+    #[test]
+    fn a_replacement_containing_the_query_is_not_found_again() {
+        // "a a" with "a" replaced by "aa" at 0: the text is now "aa a", and the search goes
+        // on from the end of the new text.
+        let after_replace = [0..1, 1..2, 3..4];
+        assert_eq!(match_at_or_after(&after_replace, "aa".len()), Some(2));
     }
 }

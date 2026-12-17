@@ -145,7 +145,7 @@ impl QuickOpen {
                 this.open_when_ranked = false;
                 this.rank(None, cx);
             }
-            SearchFieldEvent::Submitted => this.submit(cx),
+            SearchFieldEvent::Submitted { .. } => this.submit(cx),
             SearchFieldEvent::Up => {
                 this.open_when_ranked = false;
                 this.select(this.selected.saturating_sub(1), cx);
@@ -158,6 +158,7 @@ impl QuickOpen {
             SearchFieldEvent::Cancelled | SearchFieldEvent::Blurred => {
                 cx.emit(QuickOpenEvent::Dismissed)
             }
+            SearchFieldEvent::Tab { .. } => {}
         });
         field.update(cx, |field, cx| field.focus(window, cx));
         let mut this = Self {

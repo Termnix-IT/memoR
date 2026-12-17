@@ -3,6 +3,7 @@
 
 pub mod editor;
 mod files;
+mod find_bar;
 mod persistence;
 mod platform;
 mod prompt;
@@ -11,6 +12,7 @@ pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;
 mod tabs;
+mod tooltip;
 mod tree;
 
 use std::path::{Path, PathBuf};
@@ -33,6 +35,7 @@ use crate::workspace;
 use crate::{Boot, SessionAccess, Vault};
 use editor::Editor;
 use files::file_label;
+use find_bar::FindBar;
 use quick_open::QuickOpen;
 use sidebar::Sidebar;
 use status_bar::{Notice, StatusBar, group_digits};
@@ -58,7 +61,11 @@ actions!(
         OpenFile,
         Save,
         SaveAs,
-        QuickOpenFile
+        QuickOpenFile,
+        Find,
+        FindAndReplace,
+        FindNext,
+        FindPrevious
     ]
 );
 
@@ -83,6 +90,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-s", Save, context),
         KeyBinding::new("ctrl-shift-s", SaveAs, context),
         KeyBinding::new("ctrl-p", QuickOpenFile, context),
+        // In the text and in the search bar's fields, gpui-base takes Ctrl+F and Ctrl+H first
+        // and passes them on; see `on_search_shortcuts` in `render`.
+        KeyBinding::new("ctrl-f", Find, context),
+        KeyBinding::new("ctrl-h", FindAndReplace, context),
+        KeyBinding::new("f3", FindNext, context),
+        KeyBinding::new("shift-f3", FindPrevious, context),
     ]);
 }
 
@@ -237,6 +250,9 @@ pub struct MemorWindow {
     /// Numbers folder reads, so only the newest read of a folder is kept.
     tree_reads: u64,
     quick_open: Option<(Entity<QuickOpen>, Subscription)>,
+    /// The search bar, made the first time it opens. It is kept while closed, with its query
+    /// for F3.
+    find: Option<FindBar>,
     /// Vault files from the last finished scan, for Ctrl+P.
     vault_files: Option<Arc<Vec<String>>>,
     /// Stops the scan in flight when a newer one starts.
@@ -352,6 +368,7 @@ impl MemorWindow {
             tree_stale: true,
             tree_reads: 0,
             quick_open: None,
+            find: None,
             vault_files: None,
             vault_scan: None,
             tabs: Vec::new(),
@@ -494,6 +511,9 @@ impl Render for MemorWindow {
                 (self.tree.as_ref()).map(|tree| SharedString::from(file_label(tree.root())));
             (title, self.tree_element(cx))
         });
+        self.follow_active_tab(window, cx);
+        self.reveal_selected_match(window);
+        let find_bar = self.find_bar_element(window, cx);
         let theme = Theme::global(cx);
         let active = self.tabs.get(self.active);
 
@@ -581,8 +601,13 @@ impl Render for MemorWindow {
             Breadcrumb::new(segments.into_iter().map(SharedString::from).collect())
         });
 
-        div()
-            .key_context(KEY_CONTEXT)
+        let root = editor::on_search_shortcuts(div(), {
+            let this = this.clone();
+            move |shortcut, window, cx| {
+                this.update(cx, |this, cx| this.on_search_shortcut(shortcut, window, cx));
+            }
+        });
+        root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::new_tab))
@@ -593,6 +618,10 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::quick_open_file))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::find_and_replace))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
             // Files dropped anywhere on the window open in tabs, in the order given.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx);
@@ -614,7 +643,14 @@ impl Render for MemorWindow {
                     .flex_col()
                     .child(tab_bar)
                     .children(breadcrumb)
-                    .child(div().flex_1().min_h_0().child(editor_area))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(editor_area)
+                            .children(find_bar),
+                    )
                     .child(StatusBar::new(notice, status)),
             )
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))

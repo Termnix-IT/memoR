@@ -62,6 +62,11 @@ pub mod color {
     pub fn caret() -> Rgba {
         text()
     }
+    /// The text of the current search match. Three layers of [`selection`] lie under it when
+    /// the match is also selected, too light for [`text`] to keep 4.5:1.
+    pub fn current_match_text() -> Rgba {
+        rgb(0xFFFFFF)
+    }
     /// The `#` of a Markdown heading, quieter than the heading text after it.
     pub fn heading_marker() -> Rgba {
         text_muted()
@@ -74,6 +79,22 @@ pub mod color {
     /// Lighter than [`scrim`] behind the Ctrl+P box, which opens often and decides nothing.
     pub fn quick_open_scrim() -> Rgba {
         rgba(0x00000059)
+    }
+    /// The search bar's own border and those of its fields and buttons: a step lighter than
+    /// [`border`], so the bar keeps its edge where it floats over the text.
+    pub fn find_bar_border() -> Rgba {
+        rgb(0x3A3A3A)
+    }
+    /// The border of the search bar field that has focus: bright enough (4.8:1 on the bar) to
+    /// show where typing goes, without adding a hue.
+    pub fn field_focus_border() -> Rgba {
+        text_muted()
+    }
+    /// Frames a toggle that is on, such as "Aa" in the search bar, so it reads apart from a
+    /// button under the pointer, which only gets [`hover_bg`]. Darker than
+    /// [`field_focus_border`], so it does not pass for the field being typed in.
+    pub fn toggle_on_border() -> Rgba {
+        rgb(0x555555)
     }
 }
 
@@ -136,6 +157,24 @@ pub mod size {
     pub const QUICK_OPEN_LIST_PADDING_Y: Pixels = px(4.);
     /// The Ctrl+P list grows up to this many rows, then scrolls.
     pub const QUICK_OPEN_VISIBLE_ROWS: usize = 12;
+    pub const FIND_BAR_WIDTH: Pixels = px(440.);
+    /// Gap between the search bar and the top and right edges of the editor.
+    pub const FIND_BAR_MARGIN: Pixels = px(12.);
+    pub const FIND_BAR_PADDING: Pixels = px(6.);
+    /// Space between the controls of the search bar, and between its two rows.
+    pub const FIND_BAR_GAP: Pixels = px(4.);
+    /// Before the close button, and before "置換" so the two fields stay the same length.
+    pub const FIND_CLOSE_GAP: Pixels = px(8.);
+    pub const FIND_BAR_RADIUS: Pixels = px(6.);
+    pub const FIND_FIELD_HEIGHT: Pixels = px(26.);
+    pub const FIND_FIELD_PADDING_X: Pixels = px(6.);
+    /// Room kept for the typed text when the search bar narrows; the count shrinks first.
+    /// About as much as fits beside the buttons in the narrowest window with the sidebar open.
+    pub const FIND_FIELD_MIN_TEXT: Pixels = px(28.);
+    /// The square buttons of the search bar: the replace toggle, case, previous, next, close.
+    pub const FIND_BUTTON: Pixels = px(26.);
+    pub const TOOLTIP_PADDING_X: Pixels = px(8.);
+    pub const TOOLTIP_PADDING_Y: Pixels = px(4.);
 }
 
 /// UI text sizes in logical pixels (body text lives in [`Theme`] because config can change it).

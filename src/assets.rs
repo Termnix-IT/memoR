@@ -6,6 +6,8 @@ use gpui::{AssetSource, Result, SharedString};
 
 /// Paths to pass to `svg().path(...)`.
 pub mod icon {
+    pub const ARROW_DOWN: &str = "icons/arrow-down.svg";
+    pub const ARROW_UP: &str = "icons/arrow-up.svg";
     pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
     pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
     pub const FILE_MARKDOWN: &str = "icons/file-markdown.svg";
@@ -27,6 +29,8 @@ macro_rules! files {
 }
 
 const FILES: &[(&str, &[u8])] = files![
+    "icons/arrow-down.svg",
+    "icons/arrow-up.svg",
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
     "icons/file-markdown.svg",

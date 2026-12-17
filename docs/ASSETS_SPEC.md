@@ -63,14 +63,16 @@ memoRの画面は、色と線を必要な分だけに絞った静かなダーク
 |---|---|---|
 | `assets/icons/sidebar-toggle.svg` | 左側に区切りのある四角（パネルの開閉） | タブバーの左端 |
 | `assets/icons/tab-add.svg` | プラス | タブバーの新規タブのボタン |
-| `assets/icons/tab-close.svg` | バツ（12pxでも読める太さと大きさ） | タブの閉じるボタン |
-| `assets/icons/chevron-right.svg` | 右向きの山かっこ | ツリーの閉じたフォルダ、パンくずの区切り |
-| `assets/icons/chevron-down.svg` | 下向きの山かっこ | ツリーの開いたフォルダ |
+| `assets/icons/tab-close.svg` | バツ（12pxでもはっきり見える太さと大きさ） | タブの閉じるボタン、検索バーの閉じるボタン |
+| `assets/icons/chevron-right.svg` | 右向きの山かっこ | ツリーの閉じたフォルダ、パンくずの区切り、検索バーの置換の行を開くボタン |
+| `assets/icons/chevron-down.svg` | 下向きの山かっこ | ツリーの開いたフォルダ、検索バーの置換の行を閉じるボタン |
 | `assets/icons/folder.svg` | 閉じたフォルダ | ツリー |
 | `assets/icons/folder-open.svg` | 開いたフォルダ | ツリー |
 | `assets/icons/file-text.svg` | 文字の線が入った紙 | ツリーのテキストファイル |
 | `assets/icons/file-markdown.svg` | `file-text`の紙に、見出しを表す「#」の形を入れたもの | ツリーの`.md`ファイル |
 | `assets/icons/search.svg` | 虫めがね | クイックオープンの入力欄 |
+| `assets/icons/arrow-up.svg` | 上向きの矢印。`arrow-down`と上下で完全に対称にする | 検索バーの「前の一致」のボタン |
+| `assets/icons/arrow-down.svg` | 下向きの矢印 | 検索バーの「次の一致」のボタン |
 | `assets/icons/vault.svg` | 重ねた紙、または書庫を思わせる形 | サイドバーのVaultのルート |
 | `assets/icons/notice-error.svg` | 円の中に感嘆符を描く。警告の三角形にせず、画面の静かなトーンに合わせる | ステータスバーに表示する、失敗を伝えるお知らせの文の前 |
 
