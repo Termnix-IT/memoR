@@ -119,7 +119,7 @@ pub fn load_or_create_at(path: &Path) -> (Config, ConfigStatus) {
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| document::write_atomic(path, DEFAULT_CONFIG_TOML.as_bytes()));
             match created {
-                Ok(()) => (Config::default(), ConfigStatus::Created),
+                Ok(_) => (Config::default(), ConfigStatus::Created),
                 Err(error) => (
                     Config::default(),
                     ConfigStatus::CreateFailed(error.to_string()),

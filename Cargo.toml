@@ -21,11 +21,21 @@ toml = "1"
 ignore = "0.4"
 # Shift_JIS and EUC-JP files, and decoding UTF-16. See DESIGN.md "採用するクレート".
 encoding_rs = "0.8"
+# Carries files handed over by memoR started again from the thread that receives them to
+# the UI. Already in Cargo.lock through gpui. See DESIGN.md "採用するクレート".
+async-channel = "2"
 
 [target.'cfg(windows)'.dependencies]
-# Already in the tree through gpui; used directly to keep the native title bar dark.
+# Already in the tree through gpui; used directly to keep the native title bar dark, and
+# to hand files from memoR started again to the running one (src/instance.rs).
 raw-window-handle = "0.6"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "3"

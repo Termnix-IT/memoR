@@ -110,25 +110,18 @@ impl MemorWindow {
             {
                 return;
             }
-            // A save still writing the file would land after it is read, and the tab would
-            // show the file as it was before.
-            let Ok(Some(writing)) = this.update(cx, |this, _| {
-                this.index_of(&id)
-                    .map(|index| this.tabs[index].writing.clone())
+            // Typing or saving from here on would be lost, so the reload is then dropped.
+            let Ok(Some((started, writing))) = this.update(cx, |this, _| {
+                let tab = &this.tabs[this.index_of(&id)?];
+                Some(((tab.version, tab.last_save), tab.writing.clone()))
             }) else {
                 return;
             };
+            // A save still writing the file would land after it is read, and the tab would
+            // show the file as it was before.
             while writing.get() > 0 {
                 cx.background_executor().timer(WRITE_POLL).await;
             }
-            // Typing or saving while the file is read would be lost, so the reload is then
-            // dropped.
-            let Ok(Some(started)) = this.update(cx, |this, _| {
-                let tab = &this.tabs[this.index_of(&id)?];
-                Some((tab.version, tab.last_save))
-            }) else {
-                return;
-            };
             let read_path = path.clone();
             let result = cx
                 .background_spawn(async move {
@@ -147,7 +140,10 @@ impl MemorWindow {
                     return;
                 }
                 match result {
-                    Ok(decoded) => this.reload_tab(index, decoded, window, cx),
+                    Ok(decoded) => {
+                        this.tabs[index].encoding_picked = true;
+                        this.reload_tab(index, decoded, true, window, cx);
+                    }
                     Err(error) => this.show_open_error(&path, &error, cx),
                 }
             })
@@ -156,11 +152,14 @@ impl MemorWindow {
         .detach();
     }
 
-    /// Replaces a tab's text with its file as just read, keeping the caret where it was.
-    fn reload_tab(
+    /// Replaces a tab's text with its file as just read, keeping the caret where it was. The
+    /// new editor takes the focus if the old one had it, or always with `take_focus` (when
+    /// the user asked for the reload).
+    pub(super) fn reload_tab(
         &mut self,
         index: usize,
         decoded: Decoded,
+        take_focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -170,10 +169,12 @@ impl MemorWindow {
             .editor()
             .map(|editor| editor.read(cx).cursor(cx))
             .unwrap_or(0);
+        let had_focus = tab
+            .editor()
+            .is_some_and(|editor| editor.read(cx).is_focused(window, cx));
         let body = self.ready_body(&id, path.as_deref(), &decoded.text, cursor, window, cx);
         let tab = &mut self.tabs[index];
-        tab.take_format(&decoded);
-        tab.encoding_picked = true;
+        tab.take_format(&decoded, self.save_serial);
         tab.dirty = false;
         tab.version += 1;
         tab.generation += 1;
@@ -182,7 +183,7 @@ impl MemorWindow {
             let path = path.unwrap_or_default();
             self.show_lossy_notice(&path, decoded.encoding, cx);
         }
-        if index == self.active {
+        if index == self.active && (take_focus || had_focus) {
             self.focus_active(window, cx);
         }
         self.save_session_now(cx);

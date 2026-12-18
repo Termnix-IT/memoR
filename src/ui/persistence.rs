@@ -43,6 +43,7 @@ impl MemorWindow {
                     lossy: tab.lossy,
                     line_ending: tab.line_ending,
                     cursor,
+                    disk: tab.disk,
                 }
             })
             .collect();
@@ -121,6 +122,18 @@ impl MemorWindow {
         if self.closing {
             return;
         }
+        if self.checking {
+            // A tab whose file the running check finds gone keeps its text in the session
+            // only once the check has marked it unsaved.
+            if !self
+                .after_check
+                .iter()
+                .any(|after| matches!(after, AfterCheck::CloseWindow))
+            {
+                self.after_check.push(AfterCheck::CloseWindow);
+            }
+            return;
+        }
         if self.store.is_some() {
             self.closing = true;
             cx.spawn_in(window, async move |this, cx| {
@@ -151,7 +164,7 @@ impl MemorWindow {
                 };
                 this.update_in(cx, |this, window, cx| {
                     this.closing = false;
-                    if close {
+                    if close && !this.open_late_handovers(window, cx) {
                         this.closed = true;
                         window.remove_window();
                     } else {
@@ -165,9 +178,9 @@ impl MemorWindow {
             self.closing = true;
             cx.spawn_in(window, async move |this, cx| {
                 let close = Self::confirm_unsaved_tabs(this.clone(), cx).await;
-                this.update_in(cx, |this, window, _| {
+                this.update_in(cx, |this, window, cx| {
                     this.closing = false;
-                    if close {
+                    if close && !this.open_late_handovers(window, cx) {
                         this.closed = true;
                         window.remove_window();
                     }
@@ -176,6 +189,23 @@ impl MemorWindow {
             })
             .detach();
         }
+    }
+
+    /// Stops taking files from later starts just before the window goes. Files handed over
+    /// while it was closing are opened instead, calling the close off: the later start has
+    /// exited, trusting them to this window. Returns whether it stays open.
+    fn open_late_handovers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(inbox) = &self.inbox {
+            self.handed_over.extend(inbox.shut());
+        }
+        if self.handed_over.is_empty() {
+            return false;
+        }
+        if let Some(inbox) = &self.inbox {
+            inbox.reopen();
+        }
+        self.open_handed_over(window, cx);
+        true
     }
 
     /// Asks about each tab with unsaved changes. Resolves to `false` if the user cancels.

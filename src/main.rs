@@ -1,5 +1,6 @@
-//! memoR entry point: reads the command line, loads config and session off the UI thread,
-//! then opens the window. See DESIGN.md for the overall design.
+//! memoR entry point: reads the command line and takes the session, or hands the files to
+//! the memoR that has it; then loads config and session off the UI thread and opens the
+//! window. See DESIGN.md for the overall design.
 
 // Release builds are GUI-only; debug builds keep the console for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -8,6 +9,7 @@ mod assets;
 mod config;
 mod document;
 mod fuzzy;
+mod instance;
 mod markdown;
 mod session;
 mod theme;
@@ -37,6 +39,8 @@ pub struct Boot {
     /// Files named on the command line, read in order.
     pub cli_files: Vec<(PathBuf, Result<Decoded, OpenError>)>,
     pub vault: Vault,
+    /// Files handed over by memoR started again, while this one owns the session.
+    pub handover: Option<instance::Inbox>,
 }
 
 pub enum Vault {
@@ -87,18 +91,25 @@ pub enum TabBody {
     File(Result<Decoded, OpenError>),
 }
 
-fn load_boot(args: Vec<PathBuf>) -> Boot {
-    let (config, config_status) = config::load_or_create();
-    let default_line_ending = config.editor.default_line_ending;
-
-    let mut session = match SessionStore::default_dir() {
+/// Takes the session lock, which decides whether this process owns the session.
+fn open_session(dir: Option<PathBuf>) -> SessionAccess {
+    match dir {
         None => SessionAccess::Unavailable(std::io::Error::other("LOCALAPPDATA is not set")),
         Some(dir) => match SessionStore::open(dir) {
             Ok(Some(store)) => SessionAccess::Owned(Arc::new(store)),
             Ok(None) => SessionAccess::Locked,
             Err(error) => SessionAccess::Unavailable(error),
         },
-    };
+    }
+}
+
+fn load_boot(
+    args: Vec<PathBuf>,
+    mut session: SessionAccess,
+    mut handover: Option<instance::Inbox>,
+) -> Boot {
+    let (config, config_status) = config::load_or_create();
+    let default_line_ending = config.editor.default_line_ending;
 
     let (mut restored, mut restore_failed, mut unreadable) = (None, false, None);
     if let SessionAccess::Owned(store) = &session {
@@ -117,6 +128,9 @@ fn load_boot(args: Vec<PathBuf>) -> Boot {
     }
     if let Some(error) = unreadable {
         session = SessionAccess::Unavailable(error);
+        // The session lock is let go, so a later start may take it and listen in turn:
+        // files must go to that memoR, not to this one.
+        handover = None;
     }
     let mut active_body = None;
     if let SessionAccess::Owned(store) = &session
@@ -153,6 +167,7 @@ fn load_boot(args: Vec<PathBuf>) -> Boot {
         active_body,
         cli_files,
         vault,
+        handover,
     }
 }
 
@@ -163,6 +178,22 @@ fn main() {
         .map(PathBuf::from)
         .map(|path| std::path::absolute(&path).unwrap_or(path))
         .collect();
+
+    // Taken before GPUI starts, so that memoR started again hands its files to the running
+    // one and exits without a window ever showing. Opening the lock file takes well under a
+    // millisecond.
+    let session_dir = SessionStore::default_dir();
+    let session = open_session(session_dir.clone());
+    let mut handover = None;
+    if let Some(dir) = &session_dir {
+        match &session {
+            SessionAccess::Owned(_) => handover = instance::listen(dir),
+            // When the handover fails (the running memoR is closing, say), this process
+            // carries on in its own window, as it did before.
+            SessionAccess::Locked if instance::hand_over(dir, &args) => return,
+            SessionAccess::Locked | SessionAccess::Unavailable(_) => {}
+        }
+    }
 
     application()
         .with_assets(assets::Assets)
@@ -176,7 +207,9 @@ fn main() {
             .detach();
 
             cx.spawn(async move |cx| {
-                let boot = cx.background_spawn(async move { load_boot(args) }).await;
+                let boot = cx
+                    .background_spawn(async move { load_boot(args, session, handover) })
+                    .await;
                 cx.update(|cx| {
                     let appearance = &boot.config.appearance;
                     let families: Vec<String> = std::iter::once(appearance.font_family.clone())

@@ -1,11 +1,13 @@
 //! Main window: its state, actions, key bindings, notices and layout. The window's methods
-//! are split by topic into `tabs`, `files`, `persistence`, `tree`, `quick_open` and
+//! are split by topic into `tabs`, `files`, `disk`, `persistence`, `tree`, `quick_open` and
 //! `encoding_menu`.
 
+mod disk;
 pub mod editor;
 mod encoding_menu;
 mod files;
 mod find_bar;
+mod handover;
 mod persistence;
 mod platform;
 mod prompt;
@@ -33,7 +35,8 @@ use gpui::{
 };
 
 use crate::config::ConfigStatus;
-use crate::document::{Decoded, Encoding, LineEnding, OpenError};
+use crate::document::{Decoded, Encoding, FileStamp, LineEnding, OpenError};
+use crate::instance::Inbox;
 use crate::session::SessionStore;
 use crate::theme::{Theme, color, size as dims, text};
 use crate::workspace;
@@ -190,6 +193,29 @@ struct Tab {
     writing: Rc<Cell<usize>>,
     /// Closing was asked for before the text was loaded; ask again once it is.
     close_requested: bool,
+    /// The file as the text was last read from or written to it. `None` for an untitled tab,
+    /// a tab not loaded yet, or unsaved text restored from a session that did not record it.
+    disk: Option<FileStamp>,
+    /// The save number (`MemorWindow::save_serial`) when `disk` was taken. A later write by
+    /// this memoR has a higher number, so finding its bytes on disk is no other program's
+    /// doing; a lower one may be older than what the tab read since.
+    disk_since: u64,
+    /// What another program did to the file, once the user has been told; cleared when the
+    /// tab reads or writes the file. Stops the same news being told at every return.
+    external: Option<External>,
+}
+
+/// What another program did to a tab's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum External {
+    Changed(FileStamp),
+    Missing,
+}
+
+/// Put off until the running check of files ends (see `MemorWindow::checking`).
+enum AfterCheck {
+    CloseTab(String),
+    CloseWindow,
 }
 
 enum Body {
@@ -232,6 +258,9 @@ impl Tab {
             last_save: 0,
             writing: Rc::default(),
             close_requested: false,
+            disk: None,
+            disk_since: 0,
+            external: None,
         }
     }
 
@@ -259,11 +288,15 @@ impl Tab {
         self.encoding_picked.then_some(self.encoding)
     }
 
-    /// Takes on how a file that was just read is stored.
-    fn take_format(&mut self, decoded: &Decoded) {
+    /// Takes on how a file that was just read is stored, and remembers it as read when saves
+    /// up to `save_serial` had been numbered.
+    fn take_format(&mut self, decoded: &Decoded, save_serial: u64) {
         self.encoding = decoded.encoding;
         self.line_ending = decoded.line_ending;
         self.lossy = decoded.lossy;
+        self.disk = decoded.stamp;
+        self.disk_since = save_serial;
+        self.external = None;
     }
 }
 
@@ -307,10 +340,30 @@ pub struct MemorWindow {
     last_dir: Option<PathBuf>,
     /// Numbers saves in the order their text was taken, across all tabs.
     save_serial: u64,
-    /// For each file, the number of the save that last wrote it. Held while writing, so
-    /// saves run one at a time and older text never lands after newer text, even from a tab
-    /// that has closed since or another tab showing the same file.
-    written: Arc<Mutex<HashMap<String, u64>>>,
+    /// For each file, the number of the save that last wrote it and the stamp it left. Each
+    /// file's entry is held while writing it, so saves of a file run one at a time and older
+    /// text never lands after newer text, even from a tab that has closed since or another
+    /// tab showing the same file.
+    written: files::WrittenFiles,
+    /// The check for files changed by other programs, started when the window last came to
+    /// the front. A newer check replaces it.
+    disk_check: Option<Task<()>>,
+    /// A check is running: closing a tab with nothing unsaved waits for it, as the check may
+    /// find that the tab's text is the only copy left.
+    checking: bool,
+    /// What was put off until the running check ends.
+    after_check: Vec<AfterCheck>,
+    /// Windows' own file dialogs open now. They are not GPUI prompts, so
+    /// `Window::has_active_prompt` does not see them.
+    native_dialogs: Rc<Cell<usize>>,
+    /// Files that a second memoR handed over while a dialog was open, opened once it closes.
+    handed_over: Vec<PathBuf>,
+    /// Waiting for the dialog to close before opening `handed_over`.
+    handover_waiting: bool,
+    /// Where files from memoR started again arrive. Shut when the window closes, so that a
+    /// later start opens its own window instead of handing files to one that is going away.
+    inbox: Option<Rc<Inbox>>,
+    _handover: Option<Task<()>>,
     closing: bool,
     closed: bool,
     window_title: String,
@@ -331,6 +384,12 @@ impl MemorWindow {
             // GPUI repaints the title bar to follow the system theme; keep it dark.
             cx.observe_window_appearance(window, |_, window, _| {
                 platform::force_dark_titlebar(window)
+            }),
+            // Other programs may have changed open files while the window was behind them.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.check_files(window, cx);
+                }
             }),
             // When the focused element goes away, typing goes back to the editor. A dialog
             // opened from Ctrl+P, for one, hands focus back to the Ctrl+P field on closing,
@@ -426,6 +485,14 @@ impl MemorWindow {
             last_dir: None,
             save_serial: 0,
             written: Arc::default(),
+            disk_check: None,
+            checking: false,
+            after_check: Vec::new(),
+            native_dialogs: Rc::default(),
+            handed_over: Vec::new(),
+            handover_waiting: false,
+            inbox: None,
+            _handover: None,
             closing: false,
             closed: false,
             window_title: String::new(),
@@ -458,6 +525,11 @@ impl MemorWindow {
             this.push_untitled(window, cx);
         }
         this.activate(this.active, window, cx);
+        if let Some(inbox) = boot.handover {
+            let inbox = Rc::new(inbox);
+            this.inbox = Some(inbox.clone());
+            this._handover = Some(this.receive_handovers(inbox, window, cx));
+        }
         this
     }
 

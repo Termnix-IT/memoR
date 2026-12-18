@@ -180,6 +180,15 @@ impl Editor {
         self.input.read(cx).focus_handle(cx).focus(window, cx);
     }
 
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// The IME is converting text that is not typed in yet (and so not in the tab's text).
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.input.read(cx).is_composing()
+    }
+
     /// The selected text, when it is not empty and stays on one line: what Ctrl+F searches for.
     pub fn selection_for_search(&self, cx: &App) -> Option<String> {
         let selected = self.input.read(cx).selected_text().to_string();

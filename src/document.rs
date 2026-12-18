@@ -6,9 +6,10 @@
 //! Nothing here touches GPUI: callers run these blocking functions on background tasks.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
 
 use encoding_rs::{EUC_JP, EncoderResult, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE};
 
@@ -109,6 +110,130 @@ pub struct Decoded {
     pub line_ending: LineEnding,
     /// Some bytes did not decode and became U+FFFD, so saving would lose them.
     pub lossy: bool,
+    /// The file as it was read; `None` for bytes that did not come from a file.
+    pub stamp: Option<FileStamp>,
+}
+
+/// A file as memoR last read or wrote it, to tell later whether another program has changed
+/// it since. The bytes are what counts: a new modified time alone (a sync client touching
+/// the file, an editor saving it unchanged) is not a change. The time and size only spare
+/// reading the file again when neither has moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileStamp {
+    /// Last write time in nanoseconds since the Unix epoch; 0 if the system gave none.
+    pub modified: u64,
+    pub len: u64,
+    /// FNV-1a of the bytes, which stays the same across Rust versions, as a hash kept in
+    /// the session must.
+    pub hash: u64,
+}
+
+impl FileStamp {
+    fn new(metadata: &fs::Metadata, bytes: &[u8]) -> Self {
+        Self {
+            modified: modified_nanos(metadata),
+            len: bytes.len() as u64,
+            hash: fnv1a(bytes),
+        }
+    }
+
+    /// Whether both stamps describe the same bytes.
+    pub fn same_bytes(&self, other: &FileStamp) -> bool {
+        self.len == other.len && self.hash == other.hash
+    }
+}
+
+fn modified_nanos(metadata: &fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+        })
+}
+
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// What is at a file's path now, compared with a [`FileStamp`] taken earlier.
+#[derive(Debug)]
+pub enum DiskState {
+    /// The same bytes, possibly with a new modified time.
+    Same(FileStamp),
+    /// Other bytes, which are given so the file need not be read twice.
+    Changed(FileStamp, Vec<u8>),
+    /// Nothing is there, or a folder is.
+    Missing,
+}
+
+/// Compares a file with how it was when `known` was taken. The file is read only when its
+/// modified time or size has moved, which suits a quick look at every open file. Before
+/// overwriting a file, use [`verify`].
+pub fn probe(path: &Path, known: &FileStamp) -> io::Result<DiskState> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => return Ok(DiskState::Missing),
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(DiskState::Missing),
+        Err(error) => return Err(error),
+    };
+    // A file system without modified times gives 0, which says nothing.
+    if known.modified != 0
+        && modified_nanos(&metadata) == known.modified
+        && metadata.len() == known.len
+    {
+        return Ok(DiskState::Same(*known));
+    }
+    compare(read_stamped(path), known)
+}
+
+/// Compares a file's bytes with `known`, always reading them: a program can change a file
+/// and keep its size and modified time. A read that fails for a moment (an antivirus scanner
+/// holding the file) is tried again.
+pub fn verify(path: &Path, known: &FileStamp) -> io::Result<DiskState> {
+    if fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Ok(DiskState::Missing);
+    }
+    compare(retry_transient(|| read_stamped(path)), known)
+}
+
+/// The stamp of the file at `path` as it is now, read in full; `None` if there is no file.
+pub fn stamp_of(path: &Path) -> io::Result<Option<FileStamp>> {
+    if fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Ok(None);
+    }
+    match retry_transient(|| read_stamped(path)) {
+        Ok((stamp, _)) => Ok(Some(stamp)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn compare(read: io::Result<(FileStamp, Vec<u8>)>, known: &FileStamp) -> io::Result<DiskState> {
+    let (stamp, bytes) = match read {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(DiskState::Missing),
+        Err(error) => return Err(error),
+    };
+    Ok(if stamp.same_bytes(known) {
+        DiskState::Same(stamp)
+    } else {
+        DiskState::Changed(stamp, bytes)
+    })
+}
+
+/// Reads a file's bytes with a stamp taken from the same open handle, so the stamp never
+/// describes newer bytes than the ones read. (A writer racing the read leaves the stamp
+/// older, which only makes the next check read the file again.)
+fn read_stamped(path: &Path) -> io::Result<(FileStamp, Vec<u8>)> {
+    let mut file = File::open(path)?;
+    let metadata = file.metadata()?;
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+    file.read_to_end(&mut bytes)?;
+    Ok((FileStamp::new(&metadata, &bytes), bytes))
 }
 
 #[derive(Debug)]
@@ -162,6 +287,7 @@ pub fn decode(bytes: &[u8], default_line_ending: LineEnding) -> Result<Decoded, 
         encoding,
         line_ending,
         lossy,
+        stamp: None,
     })
 }
 
@@ -195,6 +321,7 @@ pub fn decode_as(
         encoding,
         line_ending,
         lossy,
+        stamp: None,
     })
 }
 
@@ -411,17 +538,59 @@ pub fn read_file(
     if fs::metadata(path).map_err(OpenError::Io)?.is_dir() {
         return Err(OpenError::Folder);
     }
-    let bytes = fs::read(path).map_err(OpenError::Io)?;
-    match encoding {
-        Some(encoding) => decode_as(&bytes, encoding, default_line_ending),
-        None => decode(&bytes, default_line_ending),
-    }
+    let (stamp, bytes) = read_stamped(path).map_err(OpenError::Io)?;
+    decode_file(&bytes, stamp, encoding, default_line_ending)
+}
+
+/// Decodes bytes read from a file, guessing the encoding unless one is given.
+pub fn decode_file(
+    bytes: &[u8],
+    stamp: FileStamp,
+    encoding: Option<Encoding>,
+    default_line_ending: LineEnding,
+) -> Result<Decoded, OpenError> {
+    let mut decoded = match encoding {
+        Some(encoding) => decode_as(bytes, encoding, default_line_ending),
+        None => decode(bytes, default_line_ending),
+    }?;
+    decoded.stamp = Some(stamp);
+    Ok(decoded)
 }
 
 /// Writes `bytes` to `path` without ever leaving a half-written file: the data goes to a
 /// temporary file in the same folder, is flushed to disk, and then replaces `path`.
-/// The folder must already exist.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// The folder must already exist. Returns the stamp of the written file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<FileStamp> {
+    write_atomic_guarded(path, bytes, || Ok::<(), std::convert::Infallible>(())).map_err(|error| {
+        match error {
+            GuardedWriteError::Io(error) => error,
+            GuardedWriteError::Refused(never) => match never {},
+        }
+    })
+}
+
+/// Why [`write_atomic_guarded`] did not replace the file.
+#[derive(Debug)]
+pub enum GuardedWriteError<E> {
+    Io(io::Error),
+    /// The guard refused.
+    Refused(E),
+}
+
+impl<E> From<io::Error> for GuardedWriteError<E> {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// [`write_atomic`], asking `guard` whether `path` may still be replaced at the last moment:
+/// after the new bytes are on disk and right before each attempt to swap them in. Another
+/// program then has the least time to change the file unseen.
+pub fn write_atomic_guarded<E>(
+    path: &Path,
+    bytes: &[u8],
+    guard: impl FnMut() -> Result<(), E>,
+) -> Result<FileStamp, GuardedWriteError<E>> {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
 
     let file_name = path
@@ -449,36 +618,75 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 8 => {
                 attempt += 1;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(GuardedWriteError::Io(error)),
         }
     };
 
     let written = write_and_sync(&mut file, bytes);
     // Close the handle first; Windows cannot rename or delete the file cleanly while it is open.
     drop(file);
-    let result = written.and_then(|()| replace(&temp_path, path));
+    // The stamp is taken from the temporary file, which no other program writes, once no
+    // handle is open (Windows settles the modified time when the last writer closes). Renaming
+    // keeps the modified time, so this is the stamp of `path` from then on.
+    let result = written
+        .and_then(|()| fs::metadata(&temp_path))
+        .map(|metadata| FileStamp::new(&metadata, bytes))
+        .map_err(GuardedWriteError::Io)
+        .and_then(|stamp| replace(&temp_path, path, guard).map(|()| stamp));
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
     }
     result
 }
 
-/// Renames `from` over `to`. On Windows, `rename` replaces an existing destination
-/// (MoveFileEx with MOVEFILE_REPLACE_EXISTING). Antivirus scanners, indexers and sync clients
-/// briefly open files they see change, which makes the replace fail with an access or
-/// sharing error, so it is retried for a moment (this runs on a background thread).
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
+/// Renames `from` over `to`, if `guard` agrees each time. On Windows, `rename` replaces an
+/// existing destination (MoveFileEx with MOVEFILE_REPLACE_EXISTING). Antivirus scanners,
+/// indexers and sync clients briefly open files they see change, which makes the replace
+/// fail with an access or sharing error, so it is retried for a moment (this runs on a
+/// background thread).
+fn replace<E>(
+    from: &Path,
+    to: &Path,
+    mut guard: impl FnMut() -> Result<(), E>,
+) -> Result<(), GuardedWriteError<E>> {
+    retry_transient(|| {
+        guard().map_err(GuardedWriteError::Refused)?;
+        fs::rename(from, to).map_err(GuardedWriteError::Io)
+    })
+}
+
+/// Runs `attempt` again, waiting a little longer each time, while it fails with an error
+/// that should pass soon ([`is_transient`]); five retries wait 620 ms in all.
+fn retry_transient<T, E: TransientError>(
+    mut attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
     let mut delay = std::time::Duration::from_millis(20);
     for _ in 0..5 {
-        match fs::rename(from, to) {
-            Err(error) if is_transient(&error) => {
+        match attempt() {
+            Err(error) if error.is_transient() => {
                 std::thread::sleep(delay);
                 delay *= 2;
             }
             result => return result,
         }
     }
-    fs::rename(from, to)
+    attempt()
+}
+
+trait TransientError {
+    fn is_transient(&self) -> bool;
+}
+
+impl TransientError for io::Error {
+    fn is_transient(&self) -> bool {
+        is_transient(self)
+    }
+}
+
+impl<E> TransientError for GuardedWriteError<E> {
+    fn is_transient(&self) -> bool {
+        matches!(self, GuardedWriteError::Io(error) if is_transient(error))
+    }
 }
 
 /// ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION.
@@ -794,6 +1002,81 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let result = read_file(&dir.path().join("none.txt"), None, LineEnding::Crlf);
         assert!(matches!(result, Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
+    }
+
+    #[test]
+    fn fnv1a_matches_the_published_values() {
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn reading_and_writing_agree_on_the_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let written = write_atomic(&path, "あいう\r\n".as_bytes()).unwrap();
+        let read = read_file(&path, None, LineEnding::Crlf).unwrap();
+        assert_eq!(read.stamp, Some(written));
+        assert!(matches!(probe(&path, &written).unwrap(), DiskState::Same(s) if s == written));
+    }
+
+    #[test]
+    fn probe_tells_changed_bytes_from_a_new_time_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let known = write_atomic(&path, b"one").unwrap();
+
+        // The same bytes written again: a new time, but nothing to report.
+        let mut older = known;
+        older.modified -= 1;
+        assert!(matches!(probe(&path, &older).unwrap(), DiskState::Same(s) if s == known));
+
+        fs::write(&path, b"two").unwrap();
+        match probe(&path, &known).unwrap() {
+            DiskState::Changed(stamp, bytes) => {
+                assert_eq!(bytes, b"two");
+                assert!(!stamp.same_bytes(&known));
+            }
+            other => panic!("expected a change, got {other:?}"),
+        }
+
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(probe(&path, &known).unwrap(), DiskState::Missing));
+        fs::create_dir(&path).unwrap();
+        assert!(matches!(probe(&path, &known).unwrap(), DiskState::Missing));
+    }
+
+    #[test]
+    fn verify_reads_the_bytes_even_when_time_and_size_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let known = write_atomic(&path, b"abc").unwrap();
+        // Another program writes as many bytes and puts the modified time back.
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, b"xyz").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(matches!(probe(&path, &known).unwrap(), DiskState::Same(_)));
+        assert!(matches!(
+            verify(&path, &known).unwrap(),
+            DiskState::Changed(_, _)
+        ));
+    }
+
+    #[test]
+    fn a_guard_that_refuses_leaves_the_file_and_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        fs::write(&path, b"theirs").unwrap();
+        let result = write_atomic_guarded(&path, b"mine", || Err("changed"));
+        assert!(matches!(result, Err(GuardedWriteError::Refused("changed"))));
+        assert_eq!(fs::read(&path).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

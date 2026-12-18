@@ -103,6 +103,8 @@ impl MemorWindow {
             tab.dirty = record.dirty;
             tab.encoding_picked = record.encoding_picked;
             tab.lossy = record.lossy;
+            // Only unsaved text keeps the recorded stamp; a clean tab reads its file anew.
+            tab.disk = record.disk.filter(|_| record.has_buffer);
             if index == active {
                 match active_body.take() {
                     Some(BootBody::Buffer(Ok(text))) => {
@@ -117,7 +119,7 @@ impl MemorWindow {
                     }
                     Some(BootBody::Buffer(Err(_))) => tab.body = Body::Unreadable,
                     Some(BootBody::File(Ok(decoded))) => {
-                        tab.take_format(&decoded);
+                        tab.take_format(&decoded, self.save_serial);
                         if decoded.lossy {
                             lossy.push((tab.path.clone().unwrap_or_default(), tab.encoding));
                         }
@@ -186,7 +188,7 @@ impl MemorWindow {
         let id = self.new_tab_id();
         let body = self.ready_body(&id, Some(&path), &decoded.text, 0, window, cx);
         let mut tab = Tab::new(id, Some(path), decoded.encoding, decoded.line_ending, body);
-        tab.lossy = decoded.lossy;
+        tab.take_format(&decoded, self.save_serial);
         let reuse = self.tabs.get(self.active).is_some_and(|tab| {
             tab.path.is_none()
                 && !tab.dirty
@@ -302,7 +304,7 @@ impl MemorWindow {
             BootBody::File(Ok(decoded)) => {
                 let body = self.ready_body(id, path.as_deref(), &decoded.text, cursor, window, cx);
                 let tab = &mut self.tabs[index];
-                tab.take_format(&decoded);
+                tab.take_format(&decoded, self.save_serial);
                 tab.body = body;
                 if decoded.lossy {
                     let encoding = tab.encoding;
@@ -380,7 +382,7 @@ impl MemorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
         let (id, title) = (tab.id.clone(), tab.title());
@@ -388,6 +390,17 @@ impl MemorWindow {
             self.close_unreadable_tab(id, window, cx);
             return;
         }
+        if self.waits_for_check(tab) {
+            // Closed when the check ends, by then knowing whether the file is still there:
+            // if not, the tab has become unsaved and closing it asks first.
+            let waiting =
+                |after: &AfterCheck| matches!(after, AfterCheck::CloseTab(other) if *other == id);
+            if !self.after_check.iter().any(waiting) {
+                self.after_check.push(AfterCheck::CloseTab(id));
+            }
+            return;
+        }
+        let tab = &mut self.tabs[index];
         if !tab.dirty {
             self.remove_tab(&id, window, cx);
             return;

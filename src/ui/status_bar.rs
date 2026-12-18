@@ -36,6 +36,11 @@ impl Notice {
             error: true,
         }
     }
+
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// One entry on the right of the status bar.

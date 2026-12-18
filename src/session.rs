@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::document::{self, Encoding, LineEnding};
+use crate::document::{self, Encoding, FileStamp, LineEnding};
 
 pub const SESSION_VERSION: u32 = 2;
 /// Version 1 had `bom` where version 2 has `encoding`; it is still read.
@@ -59,6 +59,10 @@ pub struct TabRecord {
     pub line_ending: LineEnding,
     /// Caret position as a UTF-8 byte offset.
     pub cursor: usize,
+    /// The file as the tab last read or wrote it, so that unsaved text restored in the next
+    /// run can still tell whether another program changed the file in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<FileStamp>,
 }
 
 /// A [`TabRecord`] as read from `session.json`, where version 1 has `bom` in place of
@@ -79,6 +83,8 @@ struct StoredTabRecord {
     lossy: bool,
     line_ending: LineEnding,
     cursor: usize,
+    #[serde(default)]
+    disk: Option<FileStamp>,
 }
 
 impl From<StoredTabRecord> for TabRecord {
@@ -98,6 +104,7 @@ impl From<StoredTabRecord> for TabRecord {
             lossy: stored.lossy,
             line_ending: stored.line_ending,
             cursor: stored.cursor,
+            disk: stored.disk,
         }
     }
 }
@@ -343,6 +350,7 @@ mod tests {
             lossy: false,
             line_ending: LineEnding::Crlf,
             cursor: 3,
+            disk: None,
         }
     }
 
@@ -393,7 +401,12 @@ mod tests {
             .unwrap();
         assert!(store.load().unwrap().is_none());
 
-        let tabs = vec![record("a-1", true), record("b-2", false)];
+        let mut tabs = vec![record("a-1", true), record("b-2", false)];
+        tabs[1].disk = Some(FileStamp {
+            modified: 1_700_000_000_123_456_700,
+            len: 42,
+            hash: u64::MAX,
+        });
         store
             .save(snapshot(
                 1,
