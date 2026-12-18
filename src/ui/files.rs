@@ -10,10 +10,19 @@ use super::*;
 use crate::document::{self, DiskState, Encoding, GuardedWriteError, Unencodable};
 use crate::markdown;
 
-/// For each file (by [`path_key`]), the number of the save that last wrote it and the stamp
-/// it left.
+/// For each file (by [`path_key`]), the last write of it by this memoR.
 pub(super) type WrittenFiles = Arc<Mutex<HashMap<String, Arc<Mutex<Option<LastWrite>>>>>>;
-type LastWrite = (u64, FileStamp);
+
+/// A write of a file by this memoR.
+#[derive(Clone)]
+pub(super) struct LastWrite {
+    /// The number of the save that wrote it.
+    serial: u64,
+    /// The tab that saved it.
+    tab: String,
+    /// The file as the write left it.
+    stamp: FileStamp,
+}
 
 impl MemorWindow {
     pub(super) fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,10 +227,18 @@ impl MemorWindow {
             let mut approved: Option<FileStamp> = None;
             let outcome = loop {
                 // Take the text only now, so that it includes anything typed before a dialog.
-                let Ok(Some((text, version, serial, format, expect, writing))) =
+                let Ok(Some((text, snapshot, serial, format, expect, writing))) =
                     this.update(cx, |this, cx| {
                         let index = this.current_tab(&id, generation)?;
-                        let text = this.tabs[index].editor()?.read(cx).text(cx);
+                        let editor = this.tabs[index].editor()?.clone();
+                        let (text, snapshot) = editor.update(cx, |editor, cx| {
+                            // Until this save is done, what the file holds is not known (it
+                            // may yet be written, or be called off after another program's
+                            // change), so undoing back to the old text must not make the tab
+                            // look clean.
+                            editor.forget_saved();
+                            (editor.text(cx), editor.snapshot(cx))
+                        });
                         this.save_serial += 1;
                         let tab = &mut this.tabs[index];
                         tab.last_save = this.save_serial;
@@ -238,7 +255,7 @@ impl MemorWindow {
                         };
                         Some((
                             text,
-                            tab.version,
+                            snapshot,
                             this.save_serial,
                             (target.unwrap_or(tab.encoding), tab.line_ending),
                             expect,
@@ -251,6 +268,7 @@ impl MemorWindow {
                 let key = path_key(&path);
                 let write_path = path.clone();
                 let written_files = written_files.clone();
+                let writer = id.clone();
                 let result = cx
                     .background_spawn(async move {
                         let (encoding, line_ending) = format;
@@ -264,25 +282,28 @@ impl MemorWindow {
                             .or_default()
                             .clone();
                         let mut last_write = entry.lock().unwrap_or_else(PoisonError::into_inner);
-                        let previous = *last_write;
-                        if previous.is_some_and(|(last, _)| last > serial) {
+                        if last_write.as_ref().is_some_and(|last| last.serial > serial) {
                             // Text taken later has been written to this file already.
                             return Ok(None);
                         }
                         let stamp = document::write_atomic_guarded(&write_path, &bytes, || {
-                            may_replace(&write_path, expect, previous)
+                            may_replace(&write_path, expect, &writer, last_write.as_ref())
                         })
                         .map_err(|error| match error {
                             GuardedWriteError::Io(error) => SaveError::Io(error),
                             GuardedWriteError::Refused(problem) => problem,
                         })?;
-                        *last_write = Some((serial, stamp));
+                        *last_write = Some(LastWrite {
+                            serial,
+                            tab: writer,
+                            stamp,
+                        });
                         Ok(Some(stamp))
                     })
                     .await;
                 drop(writing);
                 let problem = match result {
-                    Ok(stamp) => break Ok((version, serial, stamp, format.0)),
+                    Ok(stamp) => break Ok((serial, stamp, format.0, snapshot)),
                     Err(SaveError::Io(error)) => break Err(error),
                     Err(problem) => problem,
                 };
@@ -305,6 +326,10 @@ impl MemorWindow {
                     return false;
                 };
                 if !ask.await {
+                    this.update(cx, |this, cx| {
+                        this.unsaved_unless_written(&id, generation, cx)
+                    })
+                    .ok();
                     return false;
                 }
                 match problem {
@@ -314,16 +339,20 @@ impl MemorWindow {
                 }
             };
             this.update_in(cx, |this, window, cx| match outcome {
-                Ok((version, serial, stamp, encoding)) => {
+                Ok((serial, stamp, encoding, snapshot)) => {
                     this.last_dir = path.parent().map(Path::to_path_buf);
-                    // Text read from the file since is not what was written.
-                    let Some(index) = this.current_tab(&id, generation) else {
-                        return stamp.is_some();
-                    };
                     let Some(stamp) = stamp else {
                         // Another tab wrote newer text to this file first. This tab's text is
                         // not in the file, so it keeps its changes.
+                        this.unsaved_unless_written(&id, generation, cx);
                         return false;
+                    };
+                    // The file holds this save's bytes now, even when this tab is gone or a
+                    // later save of it was called off.
+                    this.settle_other_tabs_of(&id, &path, window, cx);
+                    // Text read from the file since is not what was written.
+                    let Some(index) = this.current_tab(&id, generation) else {
+                        return true;
                     };
                     let tab = &mut this.tabs[index];
                     // A later save of this tab owns its state.
@@ -331,8 +360,7 @@ impl MemorWindow {
                     if latest {
                         tab.path = Some(path.clone());
                     }
-                    // The file holds this save's bytes now, even when a later save of the tab
-                    // was called off: a check must not take them for another program's.
+                    // A check must not take this save's bytes for another program's.
                     let own_file = tab.path.as_deref().map(path_key) == Some(path_key(&path));
                     if own_file && serial > tab.disk_since {
                         tab.disk = Some(stamp);
@@ -348,34 +376,28 @@ impl MemorWindow {
                     }
                     // The bytes that did not decode are gone from the file now too.
                     tab.lossy = false;
-                    if tab.version == version {
-                        tab.dirty = false;
-                    }
                     if let Some(editor) = tab.editor().cloned() {
                         let markdown = markdown::is_markdown(&path);
-                        editor.update(cx, |editor, cx| editor.set_markdown(markdown, cx));
+                        editor.update(cx, |editor, cx| {
+                            editor.set_saved(snapshot);
+                            editor.set_markdown(markdown, cx);
+                        });
                     }
+                    // Compared even when nothing was typed since the text was taken: the IME
+                    // puts the text it is converting into the editor without telling.
+                    // Typing since may also have been undone back to the text written.
+                    tab.dirty = tab
+                        .editor()
+                        .is_none_or(|editor| editor.read(cx).differs_from_saved(cx));
                     // A new file appears in the tree, which may also move to its folder.
                     this.refresh_tree_folder_of(&path, cx);
                     this.sync_tree(cx);
-                    // Another tab still showing the overwritten file's old text would invite
-                    // saving over the new one. Close it if that loses nothing.
-                    let key = path_key(&path);
-                    let stale: Vec<String> = this
-                        .tabs
-                        .iter()
-                        .filter(|tab| tab.id != id && !tab.dirty)
-                        .filter(|tab| tab.path.as_deref().map(path_key).as_deref() == Some(&key))
-                        .map(|tab| tab.id.clone())
-                        .collect();
-                    for stale in stale {
-                        this.remove_tab(&stale, window, cx);
-                    }
                     this.save_session_now(cx);
                     cx.notify();
                     true
                 }
                 Err(_) => {
+                    this.unsaved_unless_written(&id, generation, cx);
                     this.show_notice(
                         Notice::error(format!("「{}」を保存できませんでした。", file_label(&path))),
                         cx,
@@ -385,6 +407,55 @@ impl MemorWindow {
             })
             .unwrap_or(false)
         })
+    }
+
+    /// After a save of the tab `id` was called off or failed, or another tab got its text
+    /// into the file first: the file may no longer hold the tab's text (another program may
+    /// have changed it), so the tab is unsaved, unless a later save has written its text.
+    fn unsaved_unless_written(&mut self, id: &str, generation: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.current_tab(id, generation) else {
+            return;
+        };
+        let tab = &mut self.tabs[index];
+        let differs = tab
+            .editor()
+            .is_none_or(|editor| editor.read(cx).differs_from_saved(cx));
+        if differs && !tab.dirty {
+            tab.dirty = true;
+            self.save_session_now(cx);
+            cx.notify();
+        }
+    }
+
+    /// After the tab `id` wrote `path`, other tabs of the file show text it no longer holds.
+    /// One with nothing unsaved would invite saving its old text over the new, so it closes,
+    /// which loses nothing. It stays while it is saving itself or a file dialog is open (it
+    /// may be saving under another name), and when the tab that wrote is gone (closing it
+    /// could leave no tab); saving it asks first, as another tab wrote the file. Whatever
+    /// stays, undoing back to its old text no longer makes it clean.
+    fn settle_other_tabs_of(
+        &mut self,
+        id: &str,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = path_key(path);
+        let may_close = self.index_of(id).is_some() && self.native_dialogs.get() == 0;
+        let mut stale = Vec::new();
+        for tab in &self.tabs {
+            if tab.id == id || tab.path.as_deref().map(path_key).as_deref() != Some(&key) {
+                continue;
+            }
+            if may_close && !tab.dirty && tab.writing.get() == 0 {
+                stale.push(tab.id.clone());
+            } else {
+                tab.body.forget_saved(cx);
+            }
+        }
+        for stale in stale {
+            self.remove_tab(&stale, window, cx);
+        }
     }
 
     /// The tab `id`, unless its file has been read again in place of the text since
@@ -419,22 +490,24 @@ enum Expect {
     Unknown,
 }
 
-/// Whether the file at `path` may be replaced now. `last_write` is the last write of this
-/// file by this memoR.
+/// Whether the tab `tab` may replace the file at `path` now. `last_write` is the last write
+/// of this file by this memoR.
 fn may_replace(
     path: &Path,
     expect: Expect,
-    last_write: Option<LastWrite>,
+    tab: &str,
+    last_write: Option<&LastWrite>,
 ) -> Result<(), SaveError> {
     match expect {
         Expect::Anything => Ok(()),
         Expect::Stamp { stamp, since } => match document::verify(path, &stamp) {
             Ok(DiskState::Same(_) | DiskState::Missing) => Ok(()),
-            // A save of this file numbered after the tab's stamp was taken, from this tab or
-            // another, is not another program's doing.
+            // A save of this tab numbered after its stamp was taken (one queued before this
+            // one) is not another program's doing. A save of another tab is asked about like
+            // one: it holds that tab's text, which replacing it would lose.
             Ok(DiskState::Changed(now, _))
-                if last_write.is_some_and(|(serial, written)| {
-                    serial > since && written.same_bytes(&now)
+                if last_write.is_some_and(|last| {
+                    last.serial > since && last.tab == tab && last.stamp.same_bytes(&now)
                 }) =>
             {
                 Ok(())
@@ -652,6 +725,14 @@ mod tests {
         document::stamp_of(path).unwrap().unwrap()
     }
 
+    fn written(serial: u64, tab: &str, stamp: FileStamp) -> LastWrite {
+        LastWrite {
+            serial,
+            tab: tab.to_string(),
+            stamp,
+        }
+    }
+
     #[test]
     fn a_file_changed_by_another_program_is_not_replaced_without_asking() {
         let dir = tempfile::tempdir().unwrap();
@@ -661,11 +742,11 @@ mod tests {
             stamp: read,
             since: 0,
         };
-        assert!(may_replace(&path, expect, None).is_ok());
+        assert!(may_replace(&path, expect, "t", None).is_ok());
         std::fs::write(&path, b"theirs").unwrap();
         let theirs = stamp_of(&path);
         assert!(matches!(
-            may_replace(&path, expect, None),
+            may_replace(&path, expect, "t", None),
             Err(SaveError::Changed(now)) if now.same_bytes(&theirs)
         ));
         // Agreeing to overwrite one version does not cover the next one.
@@ -673,10 +754,10 @@ mod tests {
             stamp: theirs,
             since: 0,
         };
-        assert!(may_replace(&path, approved, None).is_ok());
+        assert!(may_replace(&path, approved, "t", None).is_ok());
         std::fs::write(&path, b"theirs again").unwrap();
         assert!(matches!(
-            may_replace(&path, approved, None),
+            may_replace(&path, approved, "t", None),
             Err(SaveError::Changed(_))
         ));
     }
@@ -693,7 +774,7 @@ mod tests {
             since: 0,
         };
         let a = document::write_atomic(&path, b"A").unwrap();
-        assert!(may_replace(&path, queued, Some((1, a))).is_ok());
+        assert!(may_replace(&path, queued, "t", Some(&written(1, "t", a))).is_ok());
         // Save A (1), another program writes B, the tab reads B, another program puts A
         // back: that A is not this memoR's write any more.
         std::fs::write(&path, b"B").unwrap();
@@ -704,9 +785,26 @@ mod tests {
         std::fs::write(&path, b"A").unwrap();
         assert!(first.same_bytes(&stamp_of(&path)));
         assert!(matches!(
-            may_replace(&path, b, Some((1, a))),
+            may_replace(&path, b, "t", Some(&written(1, "t", a))),
             Err(SaveError::Changed(_))
         ));
+    }
+
+    #[test]
+    fn a_write_of_another_tab_is_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        // Tab y read the file; tab x then saved its own text over it ("Save As").
+        let y = Expect::Stamp {
+            stamp: document::write_atomic(&path, b"y's text").unwrap(),
+            since: 0,
+        };
+        let x = document::write_atomic(&path, b"x's text").unwrap();
+        assert!(matches!(
+            may_replace(&path, y, "y", Some(&written(1, "x", x))),
+            Err(SaveError::Changed(_))
+        ));
+        assert!(may_replace(&path, y, "y", Some(&written(1, "y", x))).is_ok());
     }
 
     #[test]
@@ -718,10 +816,10 @@ mod tests {
             since: 0,
         };
         std::fs::remove_file(&path).unwrap();
-        assert!(may_replace(&path, expect, None).is_ok());
+        assert!(may_replace(&path, expect, "t", None).is_ok());
         std::fs::write(&path, b"restored by a sync client").unwrap();
         assert!(matches!(
-            may_replace(&path, expect, None),
+            may_replace(&path, expect, "t", None),
             Err(SaveError::Changed(_))
         ));
     }
@@ -730,13 +828,13 @@ mod tests {
     fn a_tab_that_does_not_know_its_file_asks_before_replacing_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
-        assert!(may_replace(&path, Expect::Unknown, None).is_ok());
+        assert!(may_replace(&path, Expect::Unknown, "t", None).is_ok());
         std::fs::write(&path, b"there").unwrap();
         assert!(matches!(
-            may_replace(&path, Expect::Unknown, None),
+            may_replace(&path, Expect::Unknown, "t", None),
             Err(SaveError::Unknown(_))
         ));
-        assert!(may_replace(&path, Expect::Anything, None).is_ok());
+        assert!(may_replace(&path, Expect::Anything, "t", None).is_ok());
     }
 
     #[cfg(windows)]
@@ -756,7 +854,7 @@ mod tests {
             .open(&path)
             .unwrap();
         assert!(matches!(
-            may_replace(&path, expect, None),
+            may_replace(&path, expect, "t", None),
             Err(SaveError::Io(_))
         ));
     }

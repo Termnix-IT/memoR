@@ -101,16 +101,21 @@ try {
         if (-not $files) {
             # The texts in the zip cover a crate without license files only when MIT or
             # Apache-2.0 alone lets it be used: not under "MIT AND ..." or "... WITH ...".
-            if ($crate.license -notmatch '\bMIT\b|\bApache-2\.0\b' -or $crate.license -match '\bAND\b|\bWITH\b') {
+            # Whole SPDX identifiers count, so MIT-0 is not MIT ("MIT/Apache-2.0" is an old
+            # way to write OR).
+            $terms = @("$($crate.license)" -split '[\s()/]+' | Where-Object { $_ })
+            $mit = $terms -ccontains 'MIT'
+            $apache = $terms -ccontains 'Apache-2.0'
+            if (-not ($mit -or $apache) -or $terms -contains 'AND' -or $terms -contains 'WITH') {
                 throw "$($crate.name) $($crate.version) ships no license file and is under $($crate.license): add its license text by hand"
             }
             $authors = ($crate.authors | ForEach-Object { $_ -replace '\s*<[^>]*>', '' }) -join ', '
             [void]$notices.AppendLine()
             [void]$notices.AppendLine('This crate ships no license file.')
-            if ($crate.license -match '\bApache-2\.0\b') {
+            if ($apache) {
                 [void]$notices.AppendLine('The Apache-2.0 text is in LICENSE-APACHE.')
             }
-            if ($crate.license -match '\bMIT\b') {
+            if ($mit) {
                 [void]$notices.AppendLine("Under MIT, the text in LICENSE-MIT applies with these copyright holders: $authors")
             }
             continue

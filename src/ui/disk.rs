@@ -160,17 +160,26 @@ impl MemorWindow {
         let mut found: Vec<(Found, SharedString)> = Vec::new();
         let mut marked_unsaved = false;
         let mut recheck = false;
+        // A clean tab edited during the check and undone back: its file is read again.
+        let mut rerun = false;
         for (check, state, reread) in results {
             let Some(index) = self.index_of(&check.id) else {
                 continue;
             };
             let tab = &mut self.tabs[index];
-            // Edited, saved, read again or saved under another name since the check started:
-            // what it found is out of date.
+            // Saved, read again or saved under another name since the check started: what it
+            // found is out of date.
+            let (version, last_save, generation) = check.started;
             let same_file = tab.path.as_deref().map(path_key) == Some(path_key(&check.path));
-            if tab_state(tab) != check.started || tab.writing.get() > 0 || !same_file {
+            if (tab.last_save, tab.generation) != (last_save, generation)
+                || tab.writing.get() > 0
+                || !same_file
+            {
                 continue;
             }
+            // Only edited since: the file is still as found, but text read from it must not
+            // replace the edits.
+            let edited = tab.version != version;
             let name = tab.title();
             match state {
                 // Could not tell (the file is locked, say); the next return tries again.
@@ -184,18 +193,30 @@ impl MemorWindow {
                         continue;
                     }
                     tab.external = Some(External::Missing);
-                    // The text is the only copy now. As unsaved text, the session keeps it
-                    // and closing the tab asks first.
-                    if !tab.dirty {
-                        tab.dirty = true;
-                        marked_unsaved = true;
-                    }
+                    // Even when edits were undone back to the old text during the check.
+                    marked_unsaved |= tab.keep_as_only_copy(cx);
                     found.push((Found::Missing, name));
                 }
                 Ok(DiskState::Changed(stamp, _)) => {
                     if tab.external == Some(External::Changed(stamp)) {
                         continue;
                     }
+                    let reread = match reread {
+                        // Text that could not be read is not text to replace the edits with:
+                        // it tells that the old text is the only readable copy.
+                        reread @ Some(Err(_)) => reread,
+                        // The tab was clean when the check started (or it would not have
+                        // read the file), and its edits have been undone since, so it is
+                        // clean again: a check started now reads the file for it.
+                        _ if edited && !tab.dirty => {
+                            rerun = true;
+                            continue;
+                        }
+                        // Edited, or marked unsaved meanwhile (a save called off): the text
+                        // stays, as in a tab that had unsaved changes from the start.
+                        _ if edited || tab.dirty => None,
+                        reread => reread,
+                    };
                     match reread {
                         Some(Ok(_))
                             if tab
@@ -218,10 +239,15 @@ impl MemorWindow {
                         }
                         None => {
                             tab.external = Some(External::Changed(stamp));
+                            // Undoing back to the old text no longer matches the file.
+                            if let Some(editor) = tab.editor() {
+                                editor.update(cx, |editor, _| editor.forget_saved());
+                            }
                             found.push((Found::ChangedUnsaved, name));
                         }
                         Some(_) => {
                             tab.external = Some(External::Changed(stamp));
+                            marked_unsaved |= tab.keep_as_only_copy(cx);
                             found.push((Found::Unreadable, name));
                         }
                     }
@@ -234,6 +260,15 @@ impl MemorWindow {
         }
         if let Some(notice) = notice_for(&found) {
             self.show_notice(notice, cx);
+        }
+        if rerun {
+            // Still checking: closing a tab or the window keeps waiting for that check.
+            cx.spawn_in(window, async move |this, cx| {
+                this.update_in(cx, |this, window, cx| this.check_files(window, cx))
+                    .ok();
+            })
+            .detach();
+            return;
         }
         if recheck {
             cx.spawn_in(window, async move |this, cx| {

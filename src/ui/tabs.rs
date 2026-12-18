@@ -36,7 +36,8 @@ impl MemorWindow {
             .position(|tab| tab.path.as_deref().map(path_key).as_deref() == Some(&wanted))
     }
 
-    /// `path` is the tab's file, if it has one.
+    /// `path` is the tab's file, if it has one. `text` is taken to be what the file holds (or,
+    /// for an untitled tab, the text of a clean tab); see [`Body::forget_saved`].
     pub(super) fn ready_body(
         &mut self,
         id: &str,
@@ -67,7 +68,10 @@ impl MemorWindow {
         if let Some(index) = self.index_of(id) {
             let tab = &mut self.tabs[index];
             tab.version += 1;
-            tab.dirty = true;
+            // Undoing back to the text in the file makes the tab clean again.
+            tab.dirty = tab
+                .editor()
+                .is_none_or(|editor| editor.read(cx).differs_from_saved(cx));
             self.schedule_session_save(cx);
             cx.notify();
         }
@@ -124,6 +128,13 @@ impl MemorWindow {
                             window,
                             cx,
                         );
+                        // Unsaved text is not what the file holds. An untitled tab with text
+                        // has it to lose, even if the session was cut off before recording
+                        // that it changed.
+                        tab.dirty |= tab.path.is_none() && !text.is_empty();
+                        if tab.dirty {
+                            tab.body.forget_saved(cx);
+                        }
                     }
                     Some(BootBody::Buffer(Err(_))) => tab.body = Body::Unreadable,
                     Some(BootBody::File(Ok(decoded))) => {
@@ -218,11 +229,30 @@ impl MemorWindow {
     }
 
     pub(super) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.active = index;
+        self.tab_scroll.scroll_to_item(index);
+        self.start_loading(index, window, cx);
+        self.focus_active(window, cx);
+        self.sync_tree(cx);
+        cx.notify();
+    }
+
+    pub(super) fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        match self.tabs.get(self.active).and_then(Tab::editor).cloned() {
+            Some(editor) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
+            // Keep key bindings working while the tab loads.
+            None => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    /// Starts reading a restored tab's text, unless it is read already or being read.
+    fn start_loading(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        self.active = index;
-        self.tab_scroll.scroll_to_item(index);
         if let Body::Unloaded {
             from_buffer,
             cursor,
@@ -234,17 +264,6 @@ impl MemorWindow {
             };
             let id = tab.id.clone();
             self.load_tab(id, window, cx);
-        }
-        self.focus_active(window, cx);
-        self.sync_tree(cx);
-        cx.notify();
-    }
-
-    pub(super) fn focus_active(&self, window: &mut Window, cx: &mut App) {
-        match self.tabs.get(self.active).and_then(Tab::editor).cloned() {
-            Some(editor) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
-            // Keep key bindings working while the tab loads.
-            None => self.focus_handle.focus(window, cx),
         }
     }
 
@@ -305,8 +324,15 @@ impl MemorWindow {
         let path = self.tabs[index].path.clone();
         match body {
             BootBody::Buffer(Ok(text)) => {
-                self.tabs[index].body =
-                    self.ready_body(id, path.as_deref(), &text, cursor, window, cx);
+                let body = self.ready_body(id, path.as_deref(), &text, cursor, window, cx);
+                let tab = &mut self.tabs[index];
+                tab.body = body;
+                // Unsaved text is not what the file holds. An untitled tab with text has it to
+                // lose, even if the session was cut off before recording that it changed.
+                tab.dirty |= tab.path.is_none() && !text.is_empty();
+                if tab.dirty {
+                    tab.body.forget_saved(cx);
+                }
             }
             BootBody::Buffer(Err(_)) => self.tabs[index].body = Body::Unreadable,
             BootBody::File(Ok(decoded)) => {
@@ -429,14 +455,23 @@ impl MemorWindow {
             return;
         }
         let tab = &mut self.tabs[index];
-        if !tab.dirty {
+        let loaded = !matches!(tab.body, Body::Unloaded { .. } | Body::Loading { .. });
+        // An untitled tab's text may turn out not to be empty once loaded, which makes it
+        // unsaved, so it is not closed unseen.
+        if !tab.dirty && (loaded || tab.path.is_some()) {
             self.remove_tab(&id, window, cx);
             return;
         }
-        if matches!(tab.body, Body::Unloaded { .. } | Body::Loading { .. }) {
-            // Ask once the text is loaded, so that "save" has something to write.
+        if !loaded {
+            // Ask once the text is loaded, so that "save" has something to write. An untitled
+            // tab recorded clean is read where it is: it is shown only if it has text to ask
+            // about.
             tab.close_requested = true;
-            self.activate(index, window, cx);
+            if tab.dirty {
+                self.activate(index, window, cx);
+            } else {
+                self.start_loading(index, window, cx);
+            }
             return;
         }
         if index != self.active {

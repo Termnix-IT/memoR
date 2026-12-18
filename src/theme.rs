@@ -267,6 +267,9 @@ pub mod zoom {
     pub const STEP: u16 = 10;
     /// A touchpad scrolls in pixels; this much scrolling with Ctrl held is one step.
     pub const TOUCHPAD_STEP: f32 = 50.;
+    /// Spreading two fingers on a touchpad until the pinch has grown this many times is one
+    /// step in; closing them as far is one step out.
+    pub const PINCH_STEP: f32 = 1.1;
 
     /// One step in or out from `zoom`, kept within the limits.
     pub fn step(zoom: u16, zoom_in: bool) -> u16 {

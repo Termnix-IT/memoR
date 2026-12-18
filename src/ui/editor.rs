@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_base::input::{
     Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
-    OutdentInline, Position, Redo, Replace, RopeExt as _, Search, TextDecoration, Textarea,
+    OutdentInline, Position, Redo, Replace, Rope, RopeExt as _, Search, TextDecoration, Textarea,
     TextareaState,
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
@@ -93,14 +93,24 @@ pub struct Editor {
     current_match: Option<Range<usize>>,
     /// The text has decorations, so clearing them needs a call.
     decorated: bool,
+    /// The text as it is in the tab's file, so edits that bring the text back to it (undo,
+    /// say) can make the tab clean again. Cloning a rope shares its chunks, so keeping it
+    /// costs little. `None` when no text can make the tab clean, such as unsaved text
+    /// restored from a session.
+    saved: Option<Rope>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// The text at one moment, for [`Editor::set_saved`]. Taking it copies nothing.
+#[derive(Clone)]
+pub struct TextSnapshot(Rope);
 
 impl EventEmitter<EditorEvent> for Editor {}
 
 impl Editor {
     /// `text` uses LF line breaks; `cursor` is a UTF-8 byte offset into it. With `markdown`,
-    /// headings are tinted.
+    /// headings are tinted. `text` is taken to be what the tab's file holds; call
+    /// [`Self::forget_saved`] when it is not.
     pub fn new(
         text: &str,
         cursor: usize,
@@ -145,6 +155,7 @@ impl Editor {
                 });
             });
         }
+        let saved = Some(input.read(cx).text().clone());
         let mut editor = Self {
             input,
             stats: TextStats::default(),
@@ -152,6 +163,7 @@ impl Editor {
             headings: Vec::new(),
             current_match: None,
             decorated: false,
+            saved,
             _subscriptions: vec![subscription],
         };
         editor.refresh_stats(cx);
@@ -162,6 +174,32 @@ impl Editor {
     /// The whole text with LF line breaks. Copies the buffer, so call it only when saving.
     pub fn text(&self, cx: &App) -> String {
         self.input.read(cx).text().to_string()
+    }
+
+    /// The text as it is now, to hand to [`Self::set_saved`] once it is in the file.
+    pub fn snapshot(&self, cx: &App) -> TextSnapshot {
+        TextSnapshot(self.input.read(cx).text().clone())
+    }
+
+    /// Records `snapshot` as the text the tab's file holds.
+    pub fn set_saved(&mut self, snapshot: TextSnapshot) {
+        self.saved = Some(snapshot.0);
+    }
+
+    /// The file no longer holds the recorded text (it is gone, or another program or tab
+    /// wrote it), so no edit makes the tab clean until it is saved.
+    pub fn forget_saved(&mut self) {
+        self.saved = None;
+    }
+
+    /// Whether the text differs from what the tab's file holds, as far as the editor knows.
+    /// Compares the whole text only when the lengths match.
+    pub fn differs_from_saved(&self, cx: &App) -> bool {
+        let Some(saved) = &self.saved else {
+            return true;
+        };
+        let text = self.input.read(cx).text();
+        text.len() != saved.len() || text != saved
     }
 
     /// UTF-8 byte offset of the caret.
@@ -185,7 +223,8 @@ impl Editor {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    /// The IME is converting text that is not typed in yet (and so not in the tab's text).
+    /// The IME is converting text that is not typed in yet. That text is in the editor's
+    /// text already, but no `Changed` tells of it until it is typed in.
     pub fn is_composing(&self, cx: &App) -> bool {
         self.input.read(cx).is_composing()
     }

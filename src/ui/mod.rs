@@ -253,6 +253,16 @@ enum Body {
     Unreadable,
 }
 
+impl Body {
+    /// The text is not what the tab's file holds, so no edit makes the tab clean until it
+    /// is saved.
+    fn forget_saved(&self, cx: &mut App) {
+        if let Body::Ready { editor, .. } = self {
+            editor.update(cx, |editor, _| editor.forget_saved());
+        }
+    }
+}
+
 impl Tab {
     fn new(
         id: String,
@@ -293,6 +303,14 @@ impl Tab {
             Body::Ready { editor, .. } => Some(editor),
             _ => None,
         }
+    }
+
+    /// The tab's text is the only copy now (its file is gone, or no longer readable as
+    /// text): it stays unsaved, even after undoing back to it, so the session keeps it and
+    /// closing the tab asks first. Returns whether the tab had nothing unsaved before.
+    fn keep_as_only_copy(&mut self, cx: &mut App) -> bool {
+        self.body.forget_saved(cx);
+        !std::mem::replace(&mut self.dirty, true)
     }
 
     /// Untitled tabs and tabs with unsaved changes keep their text in the session.
@@ -351,6 +369,9 @@ pub struct MemorWindow {
     soft_wrap_chosen: bool,
     /// Touchpad scrolling with Ctrl held that has not yet added up to a step of zoom.
     wheel_zoom: f32,
+    /// How far the touchpad pinch has gone towards the next zoom step, as the logarithm of
+    /// its scale.
+    pinch_zoom: f32,
     default_line_ending: LineEnding,
     /// `None` when another memoR owns the session; this window then asks before discarding.
     store: Option<Arc<SessionStore>>,
@@ -504,6 +525,7 @@ impl MemorWindow {
             soft_wrap: boot.config.editor.soft_wrap,
             soft_wrap_chosen: false,
             wheel_zoom: 0.,
+            pinch_zoom: 0.,
             default_line_ending: boot.config.editor.default_line_ending,
             store,
             session_seq: 0,

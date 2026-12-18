@@ -1,7 +1,9 @@
 //! How the body text is shown: its zoom and whether long lines wrap. Both apply to every
 //! tab and are kept in the session.
 
-use gpui::{AnyElement, DispatchPhase, ScrollDelta, ScrollEvent, TouchPhase, canvas, px};
+use gpui::{
+    AnyElement, DispatchPhase, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase, canvas, px,
+};
 
 use super::*;
 use crate::theme::zoom;
@@ -17,6 +19,7 @@ impl MemorWindow {
 
     pub(super) fn reset_zoom(&mut self, _: &ResetZoom, _: &mut Window, cx: &mut Context<Self>) {
         self.wheel_zoom = 0.;
+        self.pinch_zoom = 0.;
         self.set_zoom(zoom::DEFAULT, cx);
     }
 
@@ -98,15 +101,45 @@ impl MemorWindow {
         }
     }
 
-    /// Catches Ctrl+wheel before the text or a list scrolls with it. Put it in the window
-    /// before anything that scrolls: listeners hear the wheel first in the order they were
-    /// added.
+    /// A touchpad pinch zooms a step each time it grows or shrinks by [`zoom::PINCH_STEP`].
+    /// Windows does not turn the pinch into Ctrl+wheel for GPUI, which takes touchpad
+    /// gestures itself.
+    fn zoom_by_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+        if event.phase == TouchPhase::Started {
+            self.pinch_zoom = 0.;
+        }
+        // Each event tells how much the pinch has grown since the last one, as a factor less
+        // one, so the logarithms add up.
+        let factor = 1. + event.delta;
+        if !factor.is_finite() || factor <= 0. {
+            self.pinch_zoom = 0.;
+            return;
+        }
+        self.pinch_zoom += factor.ln();
+        let step = zoom::PINCH_STEP.ln();
+        let steps = (self.pinch_zoom / step).trunc();
+        self.pinch_zoom -= steps * step;
+        // No gesture goes further than the whole range at once.
+        let most = i32::from((zoom::MAX - zoom::MIN) / zoom::STEP);
+        let steps = (steps as i32).clamp(-most, most);
+        for _ in 0..steps.unsigned_abs() {
+            self.step_zoom(steps > 0, cx);
+        }
+        // What is left counts towards nothing once the fingers are lifted.
+        if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.pinch_zoom = 0.;
+        }
+    }
+
+    /// Catches Ctrl+wheel before the text or a list scrolls with it, and touchpad pinches.
+    /// Put it in the window before anything that scrolls: listeners hear the wheel first in
+    /// the order they were added.
     pub(super) fn wheel_zoom_listener(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                let this = this.clone();
+                let wheel = this.clone();
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     // A sideways scroll (a tilted wheel, or Shift with the wheel) still scrolls.
                     let vertical = match event.delta {
@@ -121,7 +154,23 @@ impl MemorWindow {
                         return;
                     }
                     cx.stop_propagation();
-                    this.update(cx, |this, cx| this.zoom_by_wheel(event, cx))
+                    wheel
+                        .update(cx, |this, cx| this.zoom_by_wheel(event, cx))
+                        .ok();
+                });
+                let pinch = this.clone();
+                window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    if window.has_active_prompt() {
+                        // A pinch begun behind a dialog starts afresh.
+                        pinch.update(cx, |this, _| this.pinch_zoom = 0.).ok();
+                        return;
+                    }
+                    cx.stop_propagation();
+                    pinch
+                        .update(cx, |this, cx| this.zoom_by_pinch(event, cx))
                         .ok();
                 });
             },

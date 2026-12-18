@@ -102,6 +102,11 @@ impl MemorWindow {
                 cx,
             )
         });
+        // Typing or saving from here on would be lost, so the reload is then dropped. So it is
+        // when a check finds the file gone or changed meanwhile, which may have made the text
+        // the only copy. Taken now, with the decision whether to ask, which it stands for.
+        let started = (tab.version, tab.last_save, tab.dirty, tab.external);
+        let writing = tab.writing.clone();
         let id = id.to_string();
         let default_line_ending = self.default_line_ending;
         cx.spawn_in(window, async move |this, cx| {
@@ -110,13 +115,6 @@ impl MemorWindow {
             {
                 return;
             }
-            // Typing or saving from here on would be lost, so the reload is then dropped.
-            let Ok(Some((started, writing))) = this.update(cx, |this, _| {
-                let tab = &this.tabs[this.index_of(&id)?];
-                Some(((tab.version, tab.last_save), tab.writing.clone()))
-            }) else {
-                return;
-            };
             // A save still writing the file would land after it is read, and the tab would
             // show the file as it was before.
             while writing.get() > 0 {
@@ -136,7 +134,8 @@ impl MemorWindow {
                 // Saved, possibly under another name, or edited meanwhile: the read text is
                 // not wanted.
                 let same_file = tab.path.as_deref().map(path_key) == Some(path_key(&path));
-                if !same_file || (tab.version, tab.last_save) != started {
+                let now = (tab.version, tab.last_save, tab.dirty, tab.external);
+                if !same_file || now != started {
                     return;
                 }
                 match result {
