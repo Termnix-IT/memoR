@@ -12,6 +12,8 @@ pub(super) struct Tooltip {
     /// Transparent space under the label, which raises it when GPUI places the tooltip
     /// above the pointer.
     lift: Pixels,
+    /// Transparent space over the label, which lowers it below the pointer.
+    drop: Pixels,
 }
 
 impl Tooltip {
@@ -21,6 +23,25 @@ impl Tooltip {
             cx.new(|_| Tooltip {
                 text: text.into(),
                 lift: Pixels::ZERO,
+                drop: Pixels::ZERO,
+            })
+            .into()
+        }
+    }
+
+    /// [`Self::text`] for a button in the tab bar or the sidebar's header. GPUI puts a tooltip
+    /// just below the pointer, where it would cover the lower half of the bar and the tab
+    /// names there; this one starts below the bar.
+    pub(super) fn below_tab_bar(
+        text: &'static str,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        move |window, cx| {
+            let drop = (size::TAB_BAR_HEIGHT + size::MENU_OFFSET - window.mouse_position().y)
+                .max(Pixels::ZERO);
+            cx.new(|_| Tooltip {
+                text: text.into(),
+                lift: Pixels::ZERO,
+                drop,
             })
             .into()
         }
@@ -38,6 +59,7 @@ impl Tooltip {
             cx.new(|_| Tooltip {
                 text: text.into(),
                 lift,
+                drop: Pixels::ZERO,
             })
             .into()
         }
@@ -49,7 +71,8 @@ impl Render for Tooltip {
         let label = div()
             .font(Theme::global(cx).font.clone())
             .text_size(text::UI_SMALL)
-            .text_color(color::text_secondary())
+            // As bright as the text, which the tooltip may lie over.
+            .text_color(color::text())
             .bg(color::chrome_bg())
             .border_1()
             .border_color(color::border())
@@ -57,6 +80,6 @@ impl Render for Tooltip {
             .px(size::TOOLTIP_PADDING_X)
             .py(size::TOOLTIP_PADDING_Y)
             .child(self.text.clone());
-        div().pb(self.lift).child(label)
+        div().pt(self.drop).pb(self.lift).child(label)
     }
 }

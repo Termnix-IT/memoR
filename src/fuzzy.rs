@@ -10,10 +10,14 @@ pub struct Match {
     pub positions: Vec<usize>,
 }
 
-const IN_FILENAME: i32 = 16;
+// A word that matches inside the file name gains IN_FILENAME once. A run of consecutive
+// characters gains more than that and a match at the file name's start together, so a
+// typed word such as "2026" found whole in a folder name ranks above the same characters
+// strewn over a file name such as "2025-12-16.md".
+const IN_FILENAME: i32 = 12;
 const FILENAME_START: i32 = 10;
 const WORD_START: i32 = 5;
-const CONSECUTIVE: i32 = 8;
+const CONSECUTIVE: i32 = 32;
 
 fn word_start(previous: Option<char>, current: char) -> bool {
     let Some(prev) = previous else { return true };
@@ -53,7 +57,15 @@ struct Matcher {
 impl Matcher {
     // For each query prefix keep both the best match so far and the best
     // ending at the previous char. Only the latter can earn a consecutive bonus.
-    fn word(&mut self, word: &[char], path: &str, filename: usize, trace: bool) -> Option<Hit> {
+    // Only chars at or after byte `from` take part.
+    fn word(
+        &mut self,
+        word: &[char],
+        path: &str,
+        from: usize,
+        filename: usize,
+        trace: bool,
+    ) -> Option<Hit> {
         if word.len() > path.len() {
             return None;
         }
@@ -63,6 +75,10 @@ impl Matcher {
         let mut previous = None;
         let mut reachable = 1;
         for (pos, (byte, ch)) in path.char_indices().enumerate() {
+            if byte < from {
+                previous = Some(ch);
+                continue;
+            }
             let key = lowercase(ch);
             // Descend so a single candidate character cannot match twice.
             for i in (0..reachable).rev() {
@@ -81,11 +97,8 @@ impl Matcher {
                     }
                 }
                 hit.points += 1;
-                if byte >= filename {
-                    hit.points += IN_FILENAME;
-                    if byte == filename {
-                        hit.points += FILENAME_START;
-                    }
+                if byte == filename {
+                    hit.points += FILENAME_START;
                 }
                 if word_start(previous, ch) {
                     hit.points += WORD_START;
@@ -118,9 +131,23 @@ impl Matcher {
         let filename = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
         let mut total = 0i32;
         for word in words {
-            let hit = self.word(word, path, filename, positions.is_some())?;
-            total = total.saturating_add(hit.points);
+            // The word inside the file name, or anywhere in the path, whichever scores more.
+            let in_name = self
+                .word(word, path, filename, filename, false)
+                .map(|hit| hit.points + IN_FILENAME);
+            let anywhere = (filename > 0)
+                .then(|| self.word(word, path, 0, filename, false))
+                .flatten()
+                .map(|hit| hit.points);
+            let (points, from) = match (in_name, anywhere) {
+                (Some(name), Some(whole)) if whole > name => (whole, 0),
+                (Some(name), _) => (name, filename),
+                (None, Some(whole)) => (whole, 0),
+                (None, None) => return None,
+            };
+            total = total.saturating_add(points);
             if let Some(out) = &mut positions {
+                let hit = self.word(word, path, from, filename, true)?;
                 let mut link = hit.link;
                 while link != 0 {
                     let (pos, prev) = self.links[link - 1];
@@ -214,6 +241,18 @@ mod tests {
         assert!(points("todo", "a/todo.md") > points("todo", "a/x-todo.md"));
         // A greedy left-to-right match would highlight the directory.
         assert_eq!(score("td", "todo/todo.md").unwrap().1, [5, 7]);
+    }
+
+    #[test]
+    fn a_whole_run_in_a_folder_beats_a_file_name_match_with_gaps() {
+        // Daily notes: "2026" names a folder, while "2025-12-16.md" holds 2, 0, 2 and a 6.
+        assert!(points("2026", "2026/01-05.md") > points("2026", "notes/2025-12-16.md"));
+        assert!(points("2026", "2026/01-05.md") > points("2026", "2025/12-16.md"));
+        assert_eq!(score("2026", "2026/01-05.md").unwrap().1, [0, 1, 2, 3]);
+        let paths = ["notes/2025-12-16.md", "2026/01-05.md"].map(String::from);
+        assert_eq!(rank("2026", &paths, 2)[0].index, 1);
+        // Found whole in both, the file name still wins.
+        assert!(points("2026", "a/2026.md") > points("2026", "2026/a.md"));
     }
 
     #[test]

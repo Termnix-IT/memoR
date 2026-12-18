@@ -101,6 +101,16 @@ pub fn group_digits(value: usize) -> String {
 impl RenderOnce for StatusBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let error = matches!(self.notice, Some(Notice { error: true, .. }));
+        // The texts before the first button, such as the counts, give way when the window is
+        // narrow: they wrap onto a second line that the bar cuts off, last one first, so the
+        // buttons after them stay where they can be clicked. An empty first item holds the
+        // first line, so even the first text wraps away whole rather than show cut off.
+        let mut counts = self.items;
+        let first_button = counts
+            .iter()
+            .position(|item| matches!(item, StatusItem::Button(_)))
+            .unwrap_or(counts.len());
+        let rest = counts.split_off(first_button);
         div()
             .flex_none()
             .h(size::STATUS_BAR_HEIGHT)
@@ -136,10 +146,36 @@ impl RenderOnce for StatusBar {
                             .map(|notice| div().min_w_0().truncate().child(notice.text)),
                     ),
             )
-            .children(self.items.into_iter().map(|item| match item {
-                StatusItem::Text(text) => div().whitespace_nowrap().child(text).into_any_element(),
-                StatusItem::Button(button) => status_button(button).into_any_element(),
-            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .h(size::STATUS_BAR_HEIGHT)
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .overflow_hidden()
+                    .child(div().h(size::STATUS_BAR_HEIGHT))
+                    .children(counts.into_iter().enumerate().map(|(index, item)| {
+                        div()
+                            .when(index > 0, |item| item.ml_4())
+                            .h(size::STATUS_BAR_HEIGHT)
+                            .flex()
+                            .items_center()
+                            .child(status_item(item))
+                    })),
+            )
+            .children(rest.into_iter().map(status_item))
+    }
+}
+
+fn status_item(item: StatusItem) -> gpui::AnyElement {
+    match item {
+        StatusItem::Text(text) => div()
+            .flex_none()
+            .whitespace_nowrap()
+            .child(text)
+            .into_any_element(),
+        StatusItem::Button(button) => status_button(button).into_any_element(),
     }
 }
 

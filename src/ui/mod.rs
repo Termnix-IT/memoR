@@ -1,12 +1,14 @@
 //! Main window: its state, actions, key bindings, notices and layout. The window's methods
-//! are split by topic into `tabs`, `files`, `disk`, `persistence`, `tree`, `quick_open` and
-//! `encoding_menu`.
+//! are split by topic into `tabs`, `files`, `disk`, `persistence`, `tree`, `quick_open`,
+//! `go_to_line`, `display` and `encoding_menu`.
 
 mod disk;
+mod display;
 pub mod editor;
 mod encoding_menu;
 mod files;
 mod find_bar;
+mod go_to_line;
 mod handover;
 mod persistence;
 mod platform;
@@ -45,10 +47,11 @@ use editor::Editor;
 use encoding_menu::EncodingMenu;
 use files::file_label;
 use find_bar::FindBar;
+use go_to_line::LineBox;
 use quick_open::QuickOpen;
 use sidebar::Sidebar;
 use status_bar::{Notice, StatusBar, StatusButton, StatusItem, group_digits};
-use tab_bar::{Breadcrumb, TabBar, TabItem};
+use tab_bar::{Breadcrumb, TabBar, TabDrop, TabItem};
 use tree::Tree;
 
 const KEY_CONTEXT: &str = "MemorWindow";
@@ -74,7 +77,12 @@ actions!(
         Find,
         FindAndReplace,
         FindNext,
-        FindPrevious
+        FindPrevious,
+        GoToLine,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
+        ToggleSoftWrap
     ]
 );
 
@@ -105,6 +113,15 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-h", FindAndReplace, context),
         KeyBinding::new("f3", FindNext, context),
         KeyBinding::new("shift-f3", FindPrevious, context),
+        KeyBinding::new("ctrl-g", GoToLine, context),
+        // Ctrl+= on a US keyboard and Ctrl+; on a Japanese one press the key marked "+";
+        // with Shift, or on the numeric keypad, it arrives as Ctrl++.
+        KeyBinding::new("ctrl-=", ZoomIn, context),
+        KeyBinding::new("ctrl-;", ZoomIn, context),
+        KeyBinding::new("ctrl-+", ZoomIn, context),
+        KeyBinding::new("ctrl--", ZoomOut, context),
+        KeyBinding::new("ctrl-0", ResetZoom, context),
+        KeyBinding::new("alt-z", ToggleSoftWrap, context),
     ]);
 }
 
@@ -313,6 +330,8 @@ pub struct MemorWindow {
     /// Numbers folder reads, so only the newest read of a folder is kept.
     tree_reads: u64,
     quick_open: Option<(Entity<QuickOpen>, Subscription)>,
+    /// The Ctrl+G box, while it is open.
+    go_to_line: Option<(Entity<LineBox>, Subscription)>,
     encoding_menu: Option<(Entity<EncodingMenu>, Subscription)>,
     /// Where the status bar last drew the encoding, which the encoding list opens above.
     encoding_anchor: Rc<Cell<Bounds<Pixels>>>,
@@ -327,6 +346,11 @@ pub struct MemorWindow {
     active: usize,
     tab_scroll: ScrollHandle,
     soft_wrap: bool,
+    /// `soft_wrap` was chosen with Alt+Z, in this run or an earlier one, and is kept in the
+    /// session. Until then config.toml decides, so editing it still takes effect.
+    soft_wrap_chosen: bool,
+    /// Touchpad scrolling with Ctrl held that has not yet added up to a step of zoom.
+    wheel_zoom: f32,
     default_line_ending: LineEnding,
     /// `None` when another memoR owns the session; this window then asks before discarding.
     store: Option<Arc<SessionStore>>,
@@ -371,6 +395,8 @@ pub struct MemorWindow {
     viewport: Size<Pixels>,
     /// How the tabs overflowed at the last render, which decides the scroll arrows.
     tab_overflow: tab_bar::Overflow,
+    /// Where the tab being dragged would land, while one is dragged over the tab bar.
+    tab_drop: Option<TabDrop>,
     next_tab_serial: u64,
     /// Counts changes that the session should record (edits, tabs, the sidebar), so closing
     /// can tell whether anything changed while it saved.
@@ -466,6 +492,7 @@ impl MemorWindow {
             tree_stale: true,
             tree_reads: 0,
             quick_open: None,
+            go_to_line: None,
             encoding_menu: None,
             encoding_anchor: Rc::default(),
             find: None,
@@ -475,6 +502,8 @@ impl MemorWindow {
             active: 0,
             tab_scroll: ScrollHandle::new(),
             soft_wrap: boot.config.editor.soft_wrap,
+            soft_wrap_chosen: false,
+            wheel_zoom: 0.,
             default_line_ending: boot.config.editor.default_line_ending,
             store,
             session_seq: 0,
@@ -498,6 +527,7 @@ impl MemorWindow {
             window_title: String::new(),
             viewport: Size::default(),
             tab_overflow: tab_bar::Overflow::default(),
+            tab_drop: None,
             next_tab_serial: 0,
             session_changes: 0,
             _subscriptions: subscriptions,
@@ -611,6 +641,10 @@ impl Render for MemorWindow {
             self.tab_scroll.scroll_to_item(self.active);
         }
         self.tab_overflow = overflow;
+        // A drag that ended outside the tab bar leaves no drop to tell about.
+        if !cx.has_active_drag() {
+            self.tab_drop = None;
+        }
         // The tab bar is drawn from the previous frame's layout. Once this frame is laid out,
         // check again and draw once more if the arrows would change; otherwise they would
         // wait for the next input.
@@ -629,6 +663,7 @@ impl Render for MemorWindow {
         self.follow_active_tab(window, cx);
         self.reveal_selected_match(window);
         let find_bar = self.find_bar_element(window, cx);
+        let wheel_zoom = self.wheel_zoom_listener(cx);
         let theme = Theme::global(cx);
         let active = self.tabs.get(self.active);
 
@@ -636,10 +671,34 @@ impl Render for MemorWindow {
         if let Some(tab) = active {
             let encoding = SharedString::from(tab.encoding.label());
             if let Some(editor) = tab.editor() {
-                let stats = editor.read(cx).stats();
+                let editor = editor.read(cx);
+                let stats = editor.stats();
+                let (line, column) = editor.caret_line_column(cx);
+                status.push(
+                    SharedString::from(format!(
+                        "行 {}、列 {}",
+                        group_digits(line),
+                        group_digits(column)
+                    ))
+                    .into(),
+                );
                 status
                     .push(SharedString::from(format!("{} 文字", group_digits(stats.chars))).into());
                 status.push(SharedString::from(format!("{} 行", group_digits(stats.lines))).into());
+                // The zoom shows only when it is not 100%, as a way back from a stray Ctrl+wheel.
+                if theme.zoom != crate::theme::zoom::DEFAULT {
+                    let this = cx.entity();
+                    status.push(StatusItem::Button(StatusButton {
+                        id: "status-zoom",
+                        text: SharedString::from(format!("{}%", theme.zoom)),
+                        tooltip: "100%に戻す（Ctrl+0）",
+                        pressed: false,
+                        bounds: Rc::default(),
+                        on_click: Rc::new(move |window, cx| {
+                            this.update(cx, |this, cx| this.reset_zoom(&ResetZoom, window, cx));
+                        }),
+                    }));
+                }
                 let this = cx.entity();
                 status.push(StatusItem::Button(StatusButton {
                     id: "status-encoding",
@@ -675,6 +734,7 @@ impl Render for MemorWindow {
             .tabs
             .iter()
             .map(|tab| TabItem {
+                id: SharedString::from(&tab.id),
                 title: tab.title(),
                 dirty: tab.dirty,
             })
@@ -690,6 +750,24 @@ impl Render for MemorWindow {
         };
         let tab_bar = TabBar::new(items, self.active, self.tab_scroll.clone())
             .overflow(self.tab_overflow)
+            .drop_target(self.tab_drop)
+            .on_drag_over({
+                let this = this.clone();
+                move |drop, _, cx| {
+                    this.update(cx, |this, cx| {
+                        if this.tab_drop != drop {
+                            this.tab_drop = drop;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .on_move({
+                let this = this.clone();
+                move |id, slot, _, cx| {
+                    this.update(cx, |this, cx| this.move_tab(&id, slot, cx));
+                }
+            })
             .on_select({
                 let this = this.clone();
                 move |index, window, cx| {
@@ -751,6 +829,11 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::find_and_replace))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::go_to_line))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::reset_zoom))
+            .on_action(cx.listener(Self::toggle_soft_wrap))
             // Files dropped anywhere on the window open in tabs, in the order given.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx);
@@ -762,6 +845,7 @@ impl Render for MemorWindow {
             .text_color(color::text())
             .font(theme.font.clone())
             .text_size(text::UI)
+            .child(wheel_zoom)
             .children(sidebar)
             .child(
                 div()
@@ -783,6 +867,7 @@ impl Render for MemorWindow {
                     .child(StatusBar::new(notice, status)),
             )
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
+            .children(self.go_to_line.as_ref().map(|(view, _)| view.clone()))
             .children(self.encoding_menu.as_ref().map(|(view, _)| view.clone()))
     }
 }

@@ -163,6 +163,10 @@ impl MemorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The Ctrl+G box shows the old line count, and would move in the new text.
+        if index == self.active {
+            self.close_go_to_line(window, cx);
+        }
         let tab = &self.tabs[index];
         let (id, path) = (tab.id.clone(), tab.path.clone());
         let cursor = tab

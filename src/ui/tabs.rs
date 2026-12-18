@@ -85,6 +85,14 @@ impl MemorWindow {
         } else {
             (file.sidebar_open, file.vault_sidebar_open)
         };
+        // Before any editor is made below, so each takes the recorded wrapping.
+        if let Some(soft_wrap) = file.soft_wrap {
+            self.soft_wrap = soft_wrap;
+            self.soft_wrap_chosen = true;
+        }
+        if let Some(zoom) = file.zoom {
+            Theme::global_mut(cx).zoom = crate::theme::zoom::clamp(zoom);
+        }
         let active = file.active.min(file.tabs.len().saturating_sub(1));
         let mut active_body = active_body;
         let mut dropped = Vec::new();
@@ -332,6 +340,26 @@ impl MemorWindow {
             self.request_close_tab(index, window, cx);
         }
         cx.notify();
+    }
+
+    /// Moves the tab `id` into the gap `slot` of the tab bar, where it was dropped. The selected
+    /// tab stays selected. Nothing moves if the tab was closed during the drag.
+    pub(super) fn move_tab(&mut self, id: &str, slot: usize, cx: &mut Context<Self>) {
+        self.tab_drop = None;
+        cx.notify();
+        let Some(from) = self.index_of(id) else {
+            return;
+        };
+        let slot = slot.min(self.tabs.len());
+        let Some(to) = (TabDrop { from, slot }).destination() else {
+            return;
+        };
+        let active = self.tabs[self.active].id.clone();
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.index_of(&active).unwrap_or(0);
+        self.tab_scroll.scroll_to_item(to);
+        self.schedule_session_save(cx);
     }
 
     pub(super) fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

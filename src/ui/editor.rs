@@ -8,11 +8,12 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _,
     HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     ParentElement as _, Pixels, Render, Styled as _, Subscription, UnderlineStyle,
-    UniformListScrollHandle, Window, div, px, relative, transparent_black,
+    UniformListScrollHandle, Window, div, point, px, relative, transparent_black,
 };
 use gpui_base::input::{
     Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
-    OutdentInline, Redo, Replace, RopeExt as _, Search, TextDecoration, Textarea, TextareaState,
+    OutdentInline, Position, Redo, Replace, RopeExt as _, Search, TextDecoration, Textarea,
+    TextareaState,
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 
@@ -187,6 +188,62 @@ impl Editor {
     /// The IME is converting text that is not typed in yet (and so not in the tab's text).
     pub fn is_composing(&self, cx: &App) -> bool {
         self.input.read(cx).is_composing()
+    }
+
+    /// The caret's line and column, both counted from 1. The column counts characters.
+    pub fn caret_line_column(&self, cx: &App) -> (usize, usize) {
+        let state = self.input.read(cx);
+        let (text, offset) = (state.text(), state.cursor());
+        let row = text.offset_to_point(offset).row;
+        // The rope counts characters in its index, so a long line is not walked character by
+        // character as `cursor_position` does, on every redraw of the status bar.
+        let column =
+            text.byte_to_char_idx(offset) - text.byte_to_char_idx(text.line_start_offset(row));
+        (row + 1, column + 1)
+    }
+
+    pub fn set_soft_wrap(&mut self, soft_wrap: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |state, cx| state.set_soft_wrap(soft_wrap, window, cx));
+    }
+
+    /// Moves the caret to the start of `line`, counted from 1 and kept within the text, and
+    /// focuses the text. A line that was out of view is brought to a third of the way down,
+    /// where the eye finds it more easily than at the edge gpui-base scrolls it to.
+    pub fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.clone();
+        let visible_before = input.update(cx, |state, cx| {
+            let last = state.text().lines_len().max(1);
+            let row = line.clamp(1, last) - 1;
+            let before = state.scroll_offset();
+            state.set_cursor_position(Position::new(row as u32, 0), window, cx);
+            before
+        });
+        // gpui-base scrolls to the caret when it next lays out the text, so the caret's place
+        // on screen is known one frame after that.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, cx| {
+                input.update(cx, |state, cx| {
+                    let offset = state.scroll_offset();
+                    if offset.y == visible_before.y {
+                        return;
+                    }
+                    let Some(geometry) = state.prepaint_caret_geometry() else {
+                        return;
+                    };
+                    // For a line it had not laid out, gpui-base keeps the sideways scroll, which
+                    // can leave the start of the line out of view when lines do not wrap.
+                    if offset.x != px(0.) {
+                        state.set_scroll_offset(point(px(0.), offset.y), cx);
+                    }
+                    // The vertical offset is 0 at the top and falls as the text scrolls down.
+                    let bounds = geometry.input_bounds();
+                    let target = bounds.top() + bounds.size.height / 3.;
+                    let shift = target - geometry.cursor_bounds().top();
+                    state.set_scroll_y_f64(state.scroll_y_f64() + f64::from(f32::from(shift)), cx);
+                });
+            });
+        });
     }
 
     /// The selected text, when it is not empty and stays on one line: what Ctrl+F searches for.
@@ -544,13 +601,13 @@ impl Render for Editor {
             .bg(color::surface_bg())
             .text_color(color::text())
             .font(theme.font.clone())
-            .text_size(theme.font_size)
+            .text_size(theme.text_size())
             .line_height(relative(theme.line_height))
             .child(
                 div()
                     .h_full()
                     .w_full()
-                    .max_w(theme.editor_max_width)
+                    .max_w(theme.column_width())
                     .child(Textarea::new(&self.input)),
             )
     }

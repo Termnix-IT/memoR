@@ -79,12 +79,12 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"# memoRの設定ファイルです。�
 [appearance]
 font_family = "BIZ UDPGothic"
 font_fallbacks = ["Noto Sans JP", "Yu Gothic UI"]
-font_size = 15.0
+font_size = 15.0   # 拡大率が100%のときの本文の文字の大きさ
 line_height = 1.65
 editor_max_width = 760
 
 [editor]
-soft_wrap = true
+soft_wrap = true   # 長い行を折り返すかどうか。Alt+Zで切り替えた後は、最後の状態を引き継いで起動します
 default_line_ending = "crlf"   # "crlf" または "lf"
 
 [vault]

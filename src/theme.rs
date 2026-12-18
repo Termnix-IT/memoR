@@ -120,6 +120,11 @@ pub mod size {
     pub const TAB_DIVIDER_HEIGHT: Pixels = px(16.);
     /// The fade over the end of the tab strip where tabs are cut off.
     pub const TAB_EDGE_FADE: Pixels = px(24.);
+    /// The line marking where a dragged tab would land.
+    pub const TAB_DROP_MARKER_WIDTH: Pixels = px(2.);
+    pub const TAB_DROP_MARKER_HEIGHT: Pixels = px(20.);
+    /// How opaque a dragged tab stays in its old place while it is over the tab bar.
+    pub const DRAGGED_TAB_OPACITY: f32 = 0.5;
     /// UI icons, drawn at the size they were designed for so their 1px lines stay sharp.
     pub const ICON: Pixels = px(16.);
     /// The close icon, smaller so it sits quietly inside the tab.
@@ -217,10 +222,15 @@ pub const DEFAULT_FONT_FAMILIES: [&str; 3] = ["BIZ UDPGothic", "Noto Sans JP", "
 pub struct Theme {
     /// Body font: the first installed family, with the rest as glyph fallbacks.
     pub font: Font,
+    /// The body text size at 100% zoom.
     pub font_size: Pixels,
     /// Line height as a multiple of the font size.
     pub line_height: f32,
+    /// The text column's width at 100% zoom.
     pub editor_max_width: Pixels,
+    /// The body text's zoom in percent, between [`zoom::MIN`] and [`zoom::MAX`]. The column
+    /// widens with it, so a line holds as many characters at any zoom.
+    pub zoom: u16,
 }
 
 impl Global for Theme {}
@@ -228,6 +238,49 @@ impl Global for Theme {}
 impl Theme {
     pub fn global(cx: &App) -> &Self {
         cx.global::<Self>()
+    }
+
+    pub fn global_mut(cx: &mut App) -> &mut Self {
+        cx.global_mut::<Self>()
+    }
+
+    /// The body text size at the current zoom.
+    pub fn text_size(&self) -> Pixels {
+        self.font_size * self.zoom_factor()
+    }
+
+    /// The text column's width at the current zoom.
+    pub fn column_width(&self) -> Pixels {
+        self.editor_max_width * self.zoom_factor()
+    }
+
+    fn zoom_factor(&self) -> f32 {
+        f32::from(self.zoom) / 100.
+    }
+}
+
+/// Zooming the body text with Ctrl+Plus, Ctrl+Minus and Ctrl+wheel, in percent.
+pub mod zoom {
+    pub const DEFAULT: u16 = 100;
+    pub const MIN: u16 = 50;
+    pub const MAX: u16 = 300;
+    pub const STEP: u16 = 10;
+    /// A touchpad scrolls in pixels; this much scrolling with Ctrl held is one step.
+    pub const TOUCHPAD_STEP: f32 = 50.;
+
+    /// One step in or out from `zoom`, kept within the limits.
+    pub fn step(zoom: u16, zoom_in: bool) -> u16 {
+        let next = if zoom_in {
+            zoom.saturating_add(STEP)
+        } else {
+            zoom.saturating_sub(STEP)
+        };
+        clamp(next)
+    }
+
+    /// A recorded zoom, kept within the limits.
+    pub fn clamp(zoom: u16) -> u16 {
+        zoom.clamp(MIN, MAX)
     }
 }
 
@@ -265,5 +318,23 @@ pub fn init(cx: &mut App, families: &[String], font_size: f32, line_height: f32,
         font_size: px(font_size),
         line_height,
         editor_max_width: px(max_width),
+        zoom: zoom::DEFAULT,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zoom;
+
+    #[test]
+    fn zoom_steps_stay_within_the_limits() {
+        assert_eq!(zoom::step(100, true), 110);
+        assert_eq!(zoom::step(100, false), 90);
+        assert_eq!(zoom::step(zoom::MAX, true), zoom::MAX);
+        assert_eq!(zoom::step(zoom::MIN, false), zoom::MIN);
+        // A session written by hand may hold anything.
+        assert_eq!(zoom::clamp(0), zoom::MIN);
+        assert_eq!(zoom::clamp(1000), zoom::MAX);
+        assert_eq!(zoom::step(55, false), zoom::MIN);
+    }
 }

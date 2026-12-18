@@ -5,22 +5,124 @@ use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Div, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Svg, Transformation, Window, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder, px, radians,
+    App, AppContext as _, ClickEvent, Context, Div, HighlightStyle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, RenderOnce, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Svg, Transformation,
+    Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, radians,
 };
 
 use super::icon;
+use super::tooltip::Tooltip;
 use crate::assets::icon::{CHEVRON_RIGHT, SIDEBAR_TOGGLE, TAB_ADD, TAB_CLOSE};
 use crate::theme::{Theme, color, size, text};
 
 type IndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub(super) type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type DropHandler = Rc<dyn Fn(Option<TabDrop>, &mut Window, &mut App)>;
+type MoveHandler = Rc<dyn Fn(SharedString, usize, &mut Window, &mut App)>;
+
+/// A tab being dragged to another place in the bar. It is known by its id, as tabs may be
+/// opened or closed during the drag and shift the indices.
+pub struct DraggedTab {
+    id: SharedString,
+    title: SharedString,
+}
+
+/// Where a dragged tab would land if dropped now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabDrop {
+    /// The dragged tab's index.
+    pub from: usize,
+    /// The gap it would go into: 0 is before the first tab, the tab count after the last.
+    pub slot: usize,
+}
+
+impl TabDrop {
+    /// The index the dragged tab takes, or `None` when the gap is on either side of it, where
+    /// dropping changes nothing.
+    pub fn destination(self) -> Option<usize> {
+        if self.slot == self.from || self.slot == self.from + 1 {
+            None
+        } else if self.slot > self.from {
+            Some(self.slot - 1)
+        } else {
+            Some(self.slot)
+        }
+    }
+}
+
+/// The gap nearest to `x`: past the middle of a tab, the gap after it.
+fn slot_at(scroll: &ScrollHandle, x: Pixels) -> usize {
+    // Child bounds are laid out unscrolled; add the offset to get where they show.
+    let offset = scroll.offset().x;
+    (0..scroll.children_count())
+        .filter(|&ix| {
+            scroll
+                .bounds_for_item(ix)
+                .is_some_and(|item| item.center().x + offset < x)
+        })
+        .count()
+}
+
+/// Where the gap `slot` shows, measured from the left of the strip.
+fn slot_x(scroll: &ScrollHandle, slot: usize) -> Option<Pixels> {
+    let offset = scroll.offset().x;
+    let count = scroll.children_count();
+    let x = if slot < count {
+        scroll.bounds_for_item(slot)?.left()
+    } else {
+        scroll.bounds_for_item(count.checked_sub(1)?)?.right()
+    };
+    let strip = scroll.bounds();
+    Some((x + offset - strip.left()).clamp(px(0.), strip.size.width))
+}
+
+/// What follows the pointer while a tab is dragged: the tab with its title as bright as a
+/// selected one's, held just below the bar so it hides neither the tab names nor the drop
+/// marker.
+struct TabGhost {
+    title: SharedString,
+}
+
+impl Render for TabGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // GPUI draws the ghost where the tab was grabbed, at the top of the bar.
+        let ghost = div()
+            .h(size::TAB_BAR_HEIGHT)
+            .min_w(size::TAB_MIN_WIDTH)
+            .max_w(size::TAB_MAX_WIDTH)
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl(size::TAB_PADDING_X)
+            .pr_1()
+            // Colored like the encoding list, which also floats over the text.
+            .bg(color::chrome_bg())
+            .border_1()
+            .border_color(color::menu_border())
+            .font(Theme::global(cx).font.clone())
+            .text_size(text::UI)
+            .text_color(color::text())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.title.clone()),
+            )
+            // The close button's room, so the ghost is as wide as the tab.
+            .child(div().flex_none().size_5());
+        div()
+            .pt(size::TAB_BAR_HEIGHT + size::MENU_OFFSET)
+            .child(ghost)
+    }
+}
 
 /// What the tab bar needs to know about one tab.
 #[derive(Clone)]
 pub struct TabItem {
+    /// The tab's id, which a dragged tab carries.
+    pub id: SharedString,
     pub title: SharedString,
     pub dirty: bool,
 }
@@ -38,6 +140,10 @@ pub struct TabBar {
     /// so the button never moves.
     on_toggle_sidebar: Option<ClickHandler>,
     overflow: Overflow,
+    /// Where the tab being dragged would land, to mark the gap.
+    drop: Option<TabDrop>,
+    on_drag_over: DropHandler,
+    on_move: MoveHandler,
 }
 
 impl TabBar {
@@ -51,7 +157,34 @@ impl TabBar {
             on_new: Rc::new(|_, _| {}),
             on_toggle_sidebar: None,
             overflow: Overflow::default(),
+            drop: None,
+            on_drag_over: Rc::new(|_, _, _| {}),
+            on_move: Rc::new(|_, _, _, _| {}),
         }
+    }
+
+    pub fn drop_target(mut self, drop: Option<TabDrop>) -> Self {
+        self.drop = drop;
+        self
+    }
+
+    /// Called as a dragged tab moves, with where it would land, or `None` off the bar.
+    pub fn on_drag_over(
+        mut self,
+        f: impl Fn(Option<TabDrop>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drag_over = Rc::new(f);
+        self
+    }
+
+    /// Called when a tab is dropped, with its index and the index it takes.
+    /// Called with the dropped tab's id and the gap it was dropped into (see [`TabDrop::slot`]).
+    pub fn on_move(
+        mut self,
+        f: impl Fn(SharedString, usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_move = Rc::new(f);
+        self
     }
 
     /// How the tabs overflowed in the last layout, which decides the scroll arrows.
@@ -81,15 +214,18 @@ impl TabBar {
     }
 }
 
-/// A square, borderless button that only shows a background on hover.
+/// A square, borderless button that only shows a background on hover, and `tooltip` when
+/// the pointer rests on it.
 pub(super) fn icon_button(
     id: &'static str,
     glyph: Svg,
+    tooltip: &'static str,
     on_click: ClickHandler,
 ) -> impl IntoElement {
     div()
         .id(id)
         .group(id)
+        .tooltip(Tooltip::below_tab_bar(tooltip))
         .flex_none()
         .size(size::ICON_BUTTON)
         .flex()
@@ -158,11 +294,16 @@ fn scroll_button(
             .into_any_element();
     }
     let scroll = scroll.clone();
+    let tooltip = match side {
+        Side::Left => "左に隠れたタブを表示する",
+        Side::Right => "右に隠れたタブを表示する",
+    };
     div()
         .flex_none()
         .child(icon_button(
             id,
             arrow(side),
+            tooltip,
             Rc::new(move |window: &mut Window, _: &mut App| {
                 let strip = scroll.bounds();
                 // Child bounds are laid out unscrolled; add the offset to get where they show.
@@ -232,6 +373,8 @@ impl RenderOnce for TabBar {
         let scroll_right =
             scroll_button("scroll-tabs-right", &self.scroll, Side::Right, hidden_right);
         let count = self.tabs.len();
+        let ids: Rc<[SharedString]> = self.tabs.iter().map(|tab| tab.id.clone()).collect();
+        let dragged_from = self.drop.map(|drop| drop.from);
         let tabs = self.tabs.into_iter().enumerate().map(|(index, tab)| {
             let active = index == self.active;
             // A line between two inactive tabs; next to the active tab its background
@@ -242,9 +385,21 @@ impl RenderOnce for TabBar {
             let on_middle_close = self.on_close.clone();
             let group = SharedString::from(format!("tab-{index}"));
             let close_group = SharedString::from(format!("tab-close-{index}"));
+            let dragged = DraggedTab {
+                id: tab.id.clone(),
+                title: tab.title.clone(),
+            };
             div()
                 .id(("tab", index))
+                .on_drag(dragged, |dragged, _, _, cx| {
+                    let title = dragged.title.clone();
+                    cx.new(|_| TabGhost { title })
+                })
                 .group(group.clone())
+                // The tab being dragged fades where it was, so it reads as moving.
+                .when(dragged_from == Some(index), |tab| {
+                    tab.opacity(size::DRAGGED_TAB_OPACITY)
+                })
                 .relative()
                 .h_full()
                 .flex_none()
@@ -282,6 +437,12 @@ impl RenderOnce for TabBar {
                         .justify_center()
                         .rounded_sm()
                         .hover(|style| style.bg(color::selected_bg()))
+                        // Ctrl+W closes only the selected tab.
+                        .tooltip(Tooltip::below_tab_bar(if active {
+                            "タブを閉じる（Ctrl+W）"
+                        } else {
+                            "タブを閉じる"
+                        }))
                         // Keep the press from reaching the tab, or a drag off the button selects it.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_: &ClickEvent, window, cx| {
@@ -329,7 +490,27 @@ impl RenderOnce for TabBar {
                 })
         });
 
+        // A line in the gap where the dragged tab would land.
+        let marker = self
+            .drop
+            .filter(|drop| drop.destination().is_some())
+            .and_then(|drop| slot_x(&self.scroll, drop.slot))
+            .map(|x| {
+                div()
+                    .absolute()
+                    .left(x - size::TAB_DROP_MARKER_WIDTH / 2.)
+                    .top((size::TAB_BAR_HEIGHT - size::TAB_DROP_MARKER_HEIGHT) / 2.)
+                    .w(size::TAB_DROP_MARKER_WIDTH)
+                    .h(size::TAB_DROP_MARKER_HEIGHT)
+                    .bg(color::text())
+            });
+        let on_drag_over = self.on_drag_over.clone();
+        let on_move = self.on_move.clone();
+        let drag_scroll = self.scroll.clone();
+        let drop_scroll = self.scroll.clone();
+        let shown_drop = self.drop;
         div()
+            .id("tab-bar")
             .flex_none()
             .h(size::TAB_BAR_HEIGHT)
             .w_full()
@@ -337,10 +518,34 @@ impl RenderOnce for TabBar {
             .items_center()
             .bg(color::chrome_bg())
             .text_size(text::UI)
+            // Every pointer move during a drag arrives here, over the bar or not.
+            .on_drag_move::<DraggedTab>(move |event, window, cx| {
+                let position = event.event.position;
+                let dragged = &event.drag(cx).id;
+                let drop = ids
+                    .iter()
+                    .position(|id| id == dragged)
+                    .filter(|_| event.bounds.contains(&position))
+                    .map(|from| TabDrop {
+                        from,
+                        slot: slot_at(&drag_scroll, position.x),
+                    });
+                on_drag_over(drop, window, cx);
+            })
+            // The tab goes where the marker shows, even if the strip scrolled under a still
+            // pointer since the marker was placed.
+            .on_drop::<DraggedTab>(move |dragged, window, cx| {
+                let slot = shown_drop.map_or_else(
+                    || slot_at(&drop_scroll, window.mouse_position().x),
+                    |drop| drop.slot,
+                );
+                on_move(dragged.id.clone(), slot, window, cx);
+            })
             .when_some(self.on_toggle_sidebar, |bar, on_toggle| {
                 bar.child(div().flex_none().px_1().child(icon_button(
                     "toggle-sidebar",
                     sidebar_toggle_icon(),
+                    "サイドバーを開く（Ctrl+B）",
                     on_toggle,
                 )))
             })
@@ -376,7 +581,8 @@ impl RenderOnce for TabBar {
                             .children(tabs),
                     )
                     .when(hidden_left, |strip| strip.child(edge_fade(Side::Left)))
-                    .when(hidden_right, |strip| strip.child(edge_fade(Side::Right))),
+                    .when(hidden_right, |strip| strip.child(edge_fade(Side::Right)))
+                    .children(marker),
             )
             .when(arrows, |bar| {
                 bar.child(
@@ -393,6 +599,7 @@ impl RenderOnce for TabBar {
             .child(div().flex_none().pl_2().pr_1().child(icon_button(
                 "new-tab",
                 icon(TAB_ADD, size::ICON),
+                "新しいタブ（Ctrl+T）",
                 self.on_new,
             )))
     }
@@ -413,7 +620,7 @@ impl Breadcrumb {
 
 impl RenderOnce for Breadcrumb {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let max_width = Theme::global(cx).editor_max_width;
+        let max_width = Theme::global(cx).column_width();
         // One line of text, cut at the start when too long: a file outside the Vault shows
         // its absolute path, and the file name at the end must stay visible.
         let line = self.segments.last().map(|name| {
@@ -446,5 +653,28 @@ impl RenderOnce for Breadcrumb {
                     .text_color(color::text_muted())
                     .children(line),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TabDrop;
+
+    fn destination(from: usize, slot: usize) -> Option<usize> {
+        TabDrop { from, slot }.destination()
+    }
+
+    #[test]
+    fn a_dropped_tab_takes_the_place_of_the_gap() {
+        // Tabs 0 1 2 3; the gaps are 0 to 4.
+        assert_eq!(destination(1, 0), Some(0));
+        assert_eq!(destination(1, 3), Some(2));
+        assert_eq!(destination(1, 4), Some(3));
+        assert_eq!(destination(3, 0), Some(0));
+        // The gaps on either side of the tab leave it where it is.
+        assert_eq!(destination(1, 1), None);
+        assert_eq!(destination(1, 2), None);
+        assert_eq!(destination(0, 0), None);
+        assert_eq!(destination(3, 4), None);
     }
 }

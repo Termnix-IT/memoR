@@ -62,6 +62,8 @@ impl MemorWindow {
                 } else {
                     self.other_sidebar_open
                 },
+                soft_wrap: self.soft_wrap_chosen.then_some(self.soft_wrap),
+                zoom: Some(Theme::global(cx).zoom),
                 tabs,
             },
             buffers,

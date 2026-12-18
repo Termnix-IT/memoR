@@ -82,6 +82,7 @@ impl RenderOnce for Sidebar {
                         header.child(icon_button(
                             "toggle-sidebar",
                             sidebar_toggle_icon(),
+                            "サイドバーを閉じる（Ctrl+B）",
                             on_toggle,
                         ))
                     })
