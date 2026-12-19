@@ -18,17 +18,25 @@ try {
     $package = $metadata.packages | Where-Object { $_.id -eq $metadata.resolve.root }
     $name = "memoR-$($package.version)"
 
-    # Only the target gets the flag: build scripts and proc macros keep the usual runtime.
-    # RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS would take the place of this flag, even when empty,
+    # Only the target gets the flags: with --target, build scripts and proc macros keep the
+    # usual runtime. The other variables would take the place of these flags, even when empty,
     # so they are removed during the build, and every variable is put back as it was afterwards.
     # (Setting one to $null through .NET would leave it set to an empty string.)
+    # Panic messages name the source file, and dependencies are built from Cargo's home folder,
+    # usually under the user's profile, so its path is replaced: memor.exe must not carry the
+    # name of whoever built it. CARGO_ENCODED_RUSTFLAGS separates the flags with 0x1F, so a
+    # path with spaces stays one flag.
     $flagVariables = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'
     $savedFlags = @{}
     foreach ($variable in $flagVariables) {
         $savedFlags[$variable] = [Environment]::GetEnvironmentVariable($variable)
         Remove-Item "Env:$variable" -ErrorAction Ignore
     }
-    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    $env:CARGO_ENCODED_RUSTFLAGS = @(
+        '-Ctarget-feature=+crt-static'
+        "--remap-path-prefix=$cargoHome=cargo"
+    ) -join [char]0x1F
     try {
         cargo build --release --locked --target $triple --target-dir $dist
         if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
