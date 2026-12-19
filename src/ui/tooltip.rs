@@ -51,13 +51,14 @@ impl Tooltip {
     /// pointer goes just above it, which would cover the status bar; this one rises clear of
     /// the bar, as far above it as the lists that open from the bar.
     pub(super) fn above_status_bar(
-        text: &'static str,
+        text: impl Into<SharedString>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let text = text.into();
         move |window, cx| {
             let bar_top = window.viewport_size().height - size::STATUS_BAR_HEIGHT;
             let lift = (window.mouse_position().y - bar_top + size::MENU_OFFSET).max(Pixels::ZERO);
             cx.new(|_| Tooltip {
-                text: text.into(),
+                text: text.clone(),
                 lift,
                 drop: Pixels::ZERO,
             })

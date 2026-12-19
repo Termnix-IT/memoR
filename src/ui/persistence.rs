@@ -126,6 +126,11 @@ impl MemorWindow {
         if self.closing {
             return;
         }
+        // The tabs of an item being renamed or moved to the Recycle Bin are not settled yet.
+        if self.renaming.is_some() || self.trashing.is_some() {
+            self.close_after_file_op = true;
+            return;
+        }
         if self.checking {
             // A tab whose file the running check finds gone keeps its text in the session
             // only once the check has marked it unsaved.

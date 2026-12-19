@@ -216,6 +216,14 @@ pub mod size {
     /// edge and the sidebar's border at the sides, and clear of the next row's background.
     pub const TREE_OUTLINE_INSET_X: Pixels = px(4.);
     pub const TREE_OUTLINE_INSET_Y: Pixels = px(1.);
+    /// The space inside the frame of the field a name is typed in, in the tree, border
+    /// included. The frame starts this much before where the name would, so typed text sits
+    /// where the name was.
+    pub const TREE_FIELD_PADDING_X: Pixels = px(4.);
+    /// The menu that opens from the tree.
+    pub const TREE_MENU_WIDTH: Pixels = px(200.);
+    /// Space either side of the words the sidebar shows in place of the tree.
+    pub const SIDEBAR_MESSAGE_PADDING_X: Pixels = px(16.);
     pub const QUICK_OPEN_WIDTH: Pixels = px(560.);
     /// Gap between the top of the window content and the Ctrl+P box: just below the tab
     /// bar, so the box covers the breadcrumb instead of cutting through its text.

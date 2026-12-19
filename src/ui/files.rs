@@ -151,6 +151,18 @@ impl MemorWindow {
         // Once the file is read again in place of the text, this save is no longer wanted.
         let generation = tab.generation;
         let known_path = tab.path.clone().filter(|_| !save_as);
+        if let Some(path) = known_path.as_deref()
+            && self.file_op_covers(path)
+        {
+            self.show_notice(file_op_notice(path), cx);
+            return Task::ready(false);
+        }
+        // Saving to the tab's own file: if a rename from the tree moves the file meanwhile
+        // (while a question is up), the save stops rather than make the old name again.
+        let own_at_start = known_path.is_some();
+        // Held until the save ends, so that a question about it does not let the tree
+        // rename an item to the name being saved to.
+        let running = Busy::start(&self.saves_running);
         let dialog = known_path
             .is_none()
             .then(|| Busy::start(&self.native_dialogs));
@@ -173,6 +185,7 @@ impl MemorWindow {
         let id = id.to_string();
         let written_files = self.written.clone();
         cx.spawn_in(window, async move |this, cx| {
+            let _running = running;
             let path = match (known_path, new_path) {
                 (Some(path), _) => path,
                 (None, Some(picked)) => {
@@ -226,8 +239,32 @@ impl MemorWindow {
             // replaced, the user is asked again.
             let mut approved: Option<FileStamp> = None;
             let outcome = loop {
+                // Nothing is written to a file being renamed or moved to the Recycle Bin, or
+                // to the old name of the tab's file.
+                let Ok(stopped) = this.update(cx, |this, _| {
+                    let tab = &this.tabs[this.current_tab(&id, generation)?];
+                    let moved = tab.path.as_deref().map(path_key) != Some(path_key(&path));
+                    if own_at_start && moved {
+                        Some(Notice::error(format!(
+                            "保存中に「{}」の名前が変わったため中止しました。再度保存してください。",
+                            file_label(&path)
+                        )))
+                    } else {
+                        this.file_op_covers(&path).then(|| file_op_notice(&path))
+                    }
+                }) else {
+                    return false;
+                };
+                if let Some(notice) = stopped {
+                    this.update(cx, |this, cx| {
+                        this.unsaved_unless_written(&id, generation, cx);
+                        this.show_notice(notice, cx);
+                    })
+                    .ok();
+                    return false;
+                }
                 // Take the text only now, so that it includes anything typed before a dialog.
-                let Ok(Some((text, snapshot, serial, format, expect, writing))) =
+                let Ok(Some((text, snapshot, serial, format, expect, make_dir, writing))) =
                     this.update(cx, |this, cx| {
                         let index = this.current_tab(&id, generation)?;
                         let editor = this.tabs[index].editor()?.clone();
@@ -253,12 +290,16 @@ impl MemorWindow {
                             },
                             None => Expect::Unknown,
                         };
+                        // A file found gone is made again where it was, and so is its folder
+                        // if that went too (to the Recycle Bin with it, say).
+                        let make_dir = own_file;
                         Some((
                             text,
                             snapshot,
                             this.save_serial,
                             (target.unwrap_or(tab.encoding), tab.line_ending),
                             expect,
+                            make_dir,
                             Busy::start(&tab.writing),
                         ))
                     })
@@ -285,6 +326,13 @@ impl MemorWindow {
                         if last_write.as_ref().is_some_and(|last| last.serial > serial) {
                             // Text taken later has been written to this file already.
                             return Ok(None);
+                        }
+                        if make_dir
+                            && let Some(dir) = write_path.parent()
+                            && !dir.is_dir()
+                        {
+                            // A failure shows as the write's own.
+                            let _ = std::fs::create_dir_all(dir);
                         }
                         let stamp = document::write_atomic_guarded(&write_path, &bytes, || {
                             may_replace(&write_path, expect, &writer, last_write.as_ref())
@@ -524,6 +572,14 @@ fn may_replace(
     }
 }
 
+/// Why a save did not happen: the file is being renamed or moved to the Recycle Bin.
+fn file_op_notice(path: &Path) -> Notice {
+    Notice::error(format!(
+        "「{}」は名前を変更中か、ごみ箱へ移動中のため、保存しませんでした。",
+        file_label(path)
+    ))
+}
+
 /// Counts something as going on (a save writing a tab's file, a file dialog) for as long as
 /// it lives.
 pub(super) struct Busy(Rc<Cell<usize>>);
@@ -706,6 +762,50 @@ pub(super) fn path_key(path: &Path) -> String {
     }
 }
 
+/// Whether `path` is `ancestor` or lies inside it, compared as Windows compares paths.
+pub(super) fn is_within(path: &Path, ancestor: &Path) -> bool {
+    is_within_key(&path_key(path), ancestor)
+}
+
+/// [`is_within`] for a path already made into a [`path_key`].
+pub(super) fn is_within_key(key: &str, ancestor: &Path) -> bool {
+    let ancestor = path_key(ancestor);
+    let ancestor = ancestor.trim_end_matches('\\');
+    key.strip_prefix(ancestor)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+/// Where `path` is once `old` has been renamed to `new`: `new` itself, or the same place
+/// inside it. `None` when `path` is not within `old`.
+pub(super) fn rebase(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    let key = path_key(path);
+    if !is_within_key(&key, old) {
+        return None;
+    }
+    let old_key = path_key(old);
+    let below = key[old_key.trim_end_matches('\\').len()..]
+        .split('\\')
+        .filter(|part| !part.is_empty())
+        .count();
+    let components: Vec<_> = path.components().collect();
+    let tail: PathBuf = components[components.len() - below..].iter().collect();
+    Some(if below == 0 {
+        new.to_path_buf()
+    } else {
+        new.join(tail)
+    })
+}
+
+/// [`rebase`] for a [`path_key`], giving the key of where it is now.
+pub(super) fn rebase_key(key: &str, old: &Path, new: &Path) -> Option<String> {
+    if !is_within_key(key, old) {
+        return None;
+    }
+    let old_key = path_key(old);
+    let rest = &key[old_key.trim_end_matches('\\').len()..];
+    Some(format!("{}{rest}", path_key(new).trim_end_matches('\\')))
+}
+
 pub(super) fn file_label(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -865,6 +965,25 @@ mod tests {
         assert_eq!(describe_char('\u{3000}'), "「U+3000」");
         assert_eq!(describe_char('\u{200B}'), "「U+200B」");
         assert_eq!(describe_char('\u{E0100}'), "「U+E0100」");
+    }
+
+    #[test]
+    fn items_inside_a_renamed_folder_follow_it() {
+        let old = Path::new(r"C:\v\Notes");
+        let new = Path::new(r"C:\v\メモ");
+        assert!(is_within(Path::new(r"c:\V\notes\a.md"), old));
+        assert!(is_within(old, old));
+        assert!(!is_within(Path::new(r"C:\v\Notes2\a.md"), old));
+        assert_eq!(
+            rebase(Path::new(r"C:\v\notes\2026\a.md"), old, new),
+            Some(PathBuf::from(r"C:\v\メモ\2026\a.md"))
+        );
+        assert_eq!(rebase(old, old, new), Some(new.to_path_buf()));
+        assert_eq!(rebase(Path::new(r"C:\v\Notes2"), old, new), None);
+        assert_eq!(
+            rebase_key(r"c:\v\notes\2026", old, new).as_deref(),
+            Some(r"c:\v\メモ\2026")
+        );
     }
 
     #[test]

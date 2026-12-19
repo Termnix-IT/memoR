@@ -70,6 +70,8 @@ memoRの画面は、色と線を必要な分だけに絞った静かなダーク
 | `assets/icons/folder-open.svg` | 開いたフォルダ | ツリー |
 | `assets/icons/file-text.svg` | 文字の線が入った紙 | ツリーのテキストファイル |
 | `assets/icons/file-markdown.svg` | `file-text`の紙に、見出しを表す「#」の形を入れたもの | ツリーの`.md`ファイル |
+| `assets/icons/file-add.svg` | `file-text`と同じ紙の輪郭の右下に、プラスを重ねたもの。プラスと重なる紙の線は途切れさせ、プラスの形がはっきり読み取れるようにする | サイドバー上部の帯の「新しいノート」のボタン |
+| `assets/icons/folder-add.svg` | `folder`と同じフォルダの輪郭の右下に、`file-add`と同じ大きさのプラスを重ねたもの。重なる線の扱いも`file-add`と同じにする | サイドバー上部の帯の「新しいフォルダ」のボタン |
 | `assets/icons/search.svg` | 虫めがね | クイックオープンの入力欄 |
 | `assets/icons/arrow-up.svg` | 上向きの矢印。`arrow-down`と上下で完全に対称にする | 検索バーの「前の一致」のボタン |
 | `assets/icons/arrow-down.svg` | 下向きの矢印 | 検索バーの「次の一致」のボタン |

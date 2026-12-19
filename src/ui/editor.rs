@@ -756,6 +756,21 @@ impl SearchField {
         self.input
             .update(cx, |state, cx| state.select_all(window, cx));
     }
+
+    /// [`Self::set_text`], selecting only `selected` (byte offsets): a file's name without
+    /// its extension, so typing replaces the name and keeps the extension.
+    pub fn set_text_selecting(
+        &mut self,
+        text: &str,
+        selected: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |state, cx| {
+            state.set_value(text.to_string(), window, cx);
+            state.set_selected_range(selected, cx);
+        });
+    }
 }
 
 impl Render for SearchField {

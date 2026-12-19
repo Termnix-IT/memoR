@@ -1,23 +1,25 @@
-//! Toggleable left sidebar: a header with the folder name, then the file tree or a message,
-//! and the strip over its right border that changes its width.
+//! Toggleable left sidebar: a header with the folder name and the buttons that make a note
+//! or a folder, then the file tree or a message, and the strip over its right border that
+//! changes its width.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, RenderOnce, Rgba,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Point, Render, RenderOnce,
+    Rgba, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder, px,
 };
 
 use super::icon;
 use super::tab_bar::{ClickHandler, icon_button, sidebar_toggle_icon, title_row_min_width};
 use super::title_bar::{self, drag_area};
-use crate::assets::icon::VAULT;
+use crate::assets::icon::{FILE_ADD, FOLDER_ADD, VAULT};
 use crate::theme::{color, size, text};
 
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
+type MenuHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Sidebar {
@@ -35,6 +37,10 @@ pub struct Sidebar {
     /// Taken by the part under the header, so the keys reach the tree.
     focus: Option<FocusHandle>,
     on_key_down: Option<KeyHandler>,
+    /// The header's buttons for a new note and a new folder.
+    on_new: Option<(ClickHandler, ClickHandler)>,
+    /// A right click under the header, outside the tree's items.
+    on_context_menu: Option<MenuHandler>,
 }
 
 impl Sidebar {
@@ -52,7 +58,29 @@ impl Sidebar {
             width: size::SIDEBAR_WIDTH,
             focus: None,
             on_key_down: None,
+            on_new: None,
+            on_context_menu: None,
         }
+    }
+
+    /// Shows the header's buttons for a new note and a new folder.
+    pub fn on_new(
+        mut self,
+        note: impl Fn(&mut Window, &mut App) + 'static,
+        folder: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_new = Some((Rc::new(note), Rc::new(folder)));
+        self
+    }
+
+    /// A right click under the header, where the tree has no item, opens the tree's menu at
+    /// the pointer.
+    pub fn on_context_menu(
+        mut self,
+        f: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_context_menu = Some(Rc::new(f));
+        self
     }
 
     /// The width it is drawn at, border included (see [`docked_width`] and
@@ -152,7 +180,24 @@ impl RenderOnce for Sidebar {
                                     .text_color(color::text_secondary())
                                     .children(self.title),
                             ),
-                    ),
+                    )
+                    .when_some(self.on_new, |header, (note, folder)| {
+                        header
+                            .child(icon_button(
+                                "new-note",
+                                icon(FILE_ADD, size::ICON),
+                                rest,
+                                "新しいノート",
+                                note,
+                            ))
+                            .child(icon_button(
+                                "new-folder",
+                                icon(FOLDER_ADD, size::ICON),
+                                rest,
+                                "新しいフォルダ",
+                                folder,
+                            ))
+                    }),
             )
             .child(
                 div()
@@ -163,12 +208,20 @@ impl RenderOnce for Sidebar {
                     .when_some(self.on_key_down, |body, on_key_down| {
                         body.on_key_down(move |event, window, cx| on_key_down(event, window, cx))
                     })
+                    .when_some(self.on_context_menu, |body, on_context_menu| {
+                        body.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                            // The press would otherwise hand the keys back to the tree, away
+                            // from the menu that has just opened.
+                            window.prevent_default();
+                            on_context_menu(event.position, window, cx)
+                        })
+                    })
                     .map(|body| match self.body {
                         Some(tree) => body.child(tree),
                         None => body.child(
                             div()
                                 .size_full()
-                                .px_4()
+                                .px(size::SIDEBAR_MESSAGE_PADDING_X)
                                 // Line up with the first line of the editor.
                                 .pt(size::EDITOR_PADDING_TOP)
                                 .flex()

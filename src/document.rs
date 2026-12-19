@@ -606,7 +606,12 @@ pub fn write_atomic_guarded<E>(
     let (temp_path, mut file) = loop {
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
         let mut name = std::ffi::OsString::from(".");
-        name.push(file_name);
+        // A long name would make the temporary one longer than a name may be (255 UTF-16
+        // units), so it is left out; the file is found by memoR's mark anyway. Its byte
+        // count is never below its UTF-16 count.
+        if file_name.len() <= 200 {
+            name.push(file_name);
+        }
         name.push(format!(".memor-{}-{serial}.tmp", std::process::id()));
         let candidate = dir.join(name);
         match OpenOptions::new()
@@ -1076,6 +1081,16 @@ mod tests {
         let result = write_atomic_guarded(&path, b"mine", || Err("changed"));
         assert!(matches!(result, Err(GuardedWriteError::Refused("changed"))));
         assert_eq!(fs::read(&path).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_with_the_longest_name_allowed_can_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.md", "a".repeat(252)));
+        write_atomic(&path, b"first").unwrap();
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

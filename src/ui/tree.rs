@@ -5,22 +5,27 @@
 //! The tree also works from the keyboard: Ctrl+Shift+E moves the focus into it, the arrow
 //! keys move the selected row and open or close folders, Enter opens the selected file, and
 //! Escape goes back to the text.
+//!
+//! A name for a new note or folder, or a new name for an item, is typed in a field that takes
+//! the place of the item's row (see `tree_edit`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, ScrollStrategy, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TextStyle, UniformListScrollHandle, Window, div, point,
+    prelude::FluentBuilder, px, uniform_list,
 };
 
-use super::editor::list_scrollbar;
-use super::files::path_key;
+use super::editor::{SearchField, list_scrollbar};
+use super::files::{is_within, is_within_key, path_key, rebase, rebase_key};
+use super::tree_menu::MenuTarget;
 use super::{FocusTree, MemorWindow, icon};
 use crate::assets::icon::{
-    CHEVRON_DOWN, CHEVRON_RIGHT, FILE_MARKDOWN, FILE_TEXT, FOLDER, FOLDER_OPEN,
+    CHEVRON_DOWN, CHEVRON_RIGHT, FILE_MARKDOWN, FILE_TEXT, FOLDER, FOLDER_OPEN, NOTICE_ERROR,
 };
 use crate::markdown::is_markdown;
 use crate::theme::{color, size, text};
@@ -42,6 +47,37 @@ pub(super) struct Tree {
     /// reads its folders again, and the rows above that row can change, so this waits until
     /// every read has ended.
     reveal: bool,
+    /// The name being typed for a new item or for renaming one, if any.
+    pub(super) edit: Option<TreeEdit>,
+}
+
+/// A name being typed in the tree, in a field that takes the place of a row.
+pub(super) struct TreeEdit {
+    pub(super) target: EditTarget,
+    pub(super) field: Entity<SearchField>,
+    /// The text the field started with. Clicking away from it unchanged does nothing.
+    pub(super) initial: String,
+    /// Why the name typed cannot be used, shown under the field.
+    pub(super) problem: Option<SharedString>,
+    /// The change being made on disk, by its number; the field waits for how it went. The
+    /// number tells this change's result from that of an earlier field's.
+    pub(super) op: Option<u64>,
+    /// Scroll the field into view at the next draw.
+    pub(super) reveal: bool,
+    pub(super) _subscription: Subscription,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum EditTarget {
+    /// A new note (`File`) or folder (`Dir`) in `parent`.
+    New {
+        parent: PathBuf,
+        kind: EntryKind,
+    },
+    Rename {
+        path: PathBuf,
+        kind: EntryKind,
+    },
 }
 
 #[derive(Default)]
@@ -72,6 +108,8 @@ enum Row {
     },
     /// An open folder that could not be read.
     Failed { depth: usize },
+    /// The field for the name of a new note or folder, where the item will appear.
+    Draft { depth: usize, kind: EntryKind },
 }
 
 impl Tree {
@@ -84,6 +122,7 @@ impl Tree {
             scroll: UniformListScrollHandle::new(),
             selected: None,
             reveal: false,
+            edit: None,
         }
     }
 
@@ -101,14 +140,27 @@ impl Tree {
     }
 
     fn push_rows(&self, key: &str, depth: usize, rows: &mut Vec<Row>) {
+        // A new folder's field comes first, before the folders; a new note's comes after
+        // them, before the files, where each will sit once made.
+        let mut draft = self.draft_in(key);
         let Some(folder) = self.folders.get(key) else {
+            rows.extend(draft.map(|kind| Row::Draft { depth, kind }));
             return;
         };
         match &folder.listing {
-            Listing::NotRead => {}
-            Listing::Failed => rows.push(Row::Failed { depth }),
+            Listing::NotRead => rows.extend(draft.map(|kind| Row::Draft { depth, kind })),
+            Listing::Failed => {
+                rows.extend(draft.map(|kind| Row::Draft { depth, kind }));
+                rows.push(Row::Failed { depth });
+            }
             Listing::Read(entries) => {
                 for entry in entries {
+                    if let Some(kind) = draft
+                        && (kind == EntryKind::Dir || entry.kind == EntryKind::File)
+                    {
+                        rows.push(Row::Draft { depth, kind });
+                        draft = None;
+                    }
                     let key = path_key(&entry.path);
                     let expanded = entry.kind == EntryKind::Dir && self.expanded.contains(&key);
                     if expanded {
@@ -128,7 +180,150 @@ impl Tree {
                         });
                     }
                 }
+                rows.extend(draft.map(|kind| Row::Draft { depth, kind }));
             }
+        }
+    }
+
+    /// The kind of the new item whose name is typed in the folder `key`, if any.
+    fn draft_in(&self, key: &str) -> Option<EntryKind> {
+        match self.edit.as_ref().map(|edit| &edit.target) {
+            Some(EditTarget::New { parent, kind }) if path_key(parent) == key => Some(*kind),
+            _ => None,
+        }
+    }
+
+    /// The row of the field the name is typed in.
+    fn edit_row(&self, rows: &[Row]) -> Option<usize> {
+        match &self.edit.as_ref()?.target {
+            EditTarget::New { .. } => rows.iter().position(|row| matches!(row, Row::Draft { .. })),
+            EditTarget::Rename { path, .. } => find_row(rows, &path_key(path)),
+        }
+    }
+
+    /// Replaces a folder's contents with `entries`, just read after changing it. A read of
+    /// the folder still in flight started before the change, so its result is dropped.
+    pub(super) fn install(&mut self, dir: &Path, entries: Vec<TreeEntry>) {
+        let folder = self.folders.entry(path_key(dir)).or_default();
+        folder.listing = Listing::Read(entries);
+        folder.reading = None;
+        self.rows = None;
+    }
+
+    /// The names in `dir` as last read, in lower case, as Windows compares them.
+    pub(super) fn names_in(&self, dir: &Path) -> Option<Vec<String>> {
+        match &self.folders.get(&path_key(dir))?.listing {
+            Listing::Read(entries) => Some(
+                entries
+                    .iter()
+                    .map(|entry| entry.name.to_lowercase())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Whether `dir` was read and lists `path`, which the tree would not if `.gitignore` or
+    /// a leading period hides it.
+    pub(super) fn lists(&self, dir: &Path, path: &Path) -> bool {
+        let key = path_key(path);
+        matches!(
+            self.folders.get(&path_key(dir)).map(|folder| &folder.listing),
+            Some(Listing::Read(entries)) if entries.iter().any(|entry| path_key(&entry.path) == key)
+        )
+    }
+
+    /// Follows an item renamed from `old` to `new`: the folders open in it stay open, and
+    /// what was read in them stays, under the new name.
+    pub(super) fn rebase(&mut self, old: &Path, new: &Path) {
+        self.expanded = std::mem::take(&mut self.expanded)
+            .into_iter()
+            .map(|key| rebase_key(&key, old, new).unwrap_or(key))
+            .collect();
+        self.folders = std::mem::take(&mut self.folders)
+            .into_iter()
+            .map(|(key, mut folder)| {
+                // A read in flight was of the old name; see `read_moved_folders`.
+                if is_within_key(&key, old) {
+                    folder.reading = None;
+                }
+                if let Listing::Read(entries) = &mut folder.listing {
+                    for entry in entries {
+                        if let Some(path) = rebase(&entry.path, old, new) {
+                            entry.path = path;
+                        }
+                    }
+                }
+                (rebase_key(&key, old, new).unwrap_or(key), folder)
+            })
+            .collect();
+        if let Some(selected) = self
+            .selected
+            .as_deref()
+            .and_then(|path| rebase(path, old, new))
+        {
+            self.selected = Some(selected);
+        }
+        self.rows = None;
+    }
+
+    /// Forgets an item that is gone, and the folders open in it.
+    pub(super) fn forget(&mut self, gone: &Path) {
+        self.expanded.retain(|key| !is_within_key(key, gone));
+        self.folders.retain(|key, _| !is_within_key(key, gone));
+        self.rows = None;
+    }
+
+    pub(super) fn set_edit(&mut self, edit: Option<TreeEdit>) {
+        self.edit = edit;
+        self.rows = None;
+    }
+
+    pub(super) fn select(&mut self, path: PathBuf) {
+        self.selected = Some(path);
+    }
+
+    /// Whether the root has been read, so items can be made in it.
+    pub(super) fn root_read(&self) -> bool {
+        matches!(
+            self.folders
+                .get(&path_key(&self.root))
+                .map(|folder| &folder.listing),
+            Some(Listing::Read(_))
+        )
+    }
+
+    /// The row of `path` as drawn now.
+    pub(super) fn row_index(&mut self, path: &Path) -> Option<usize> {
+        let rows = self.rows();
+        find_row(&rows, &path_key(path))
+    }
+
+    /// Selects the item at row `index`, or the nearest one above it: where the keys go on
+    /// after the item that was there has gone.
+    pub(super) fn select_near(&mut self, index: usize) {
+        let rows = self.rows();
+        let at = index.min(rows.len().saturating_sub(1));
+        let pick = (at..rows.len())
+            .find(|&row| rows[row].is_entry())
+            .or_else(|| (0..at).rev().find(|&row| rows[row].is_entry()));
+        self.selected = pick.and_then(|row| rows[row].path()).map(Path::to_path_buf);
+    }
+
+    /// Where a new item goes when nothing names a folder: in the selected folder, beside
+    /// the selected file, beside the open file (`active`, a [`path_key`]), or at the top.
+    pub(super) fn creation_parent(&mut self, active: Option<&str>) -> PathBuf {
+        let rows = self.rows();
+        let index = (self.selected.as_deref())
+            .and_then(|path| self.shown_ancestor(&rows, path))
+            .or_else(|| active.and_then(|key| find_row(&rows, key)));
+        match index.map(|index| &rows[index]) {
+            Some(Row::Entry { entry, .. }) if entry.kind == EntryKind::Dir => entry.path.clone(),
+            Some(Row::Entry { entry, .. }) => entry
+                .path
+                .parent()
+                .map_or_else(|| self.root.clone(), Path::to_path_buf),
+            _ => self.root.clone(),
         }
     }
 
@@ -209,7 +404,7 @@ impl Row {
     fn path(&self) -> Option<&Path> {
         match self {
             Row::Entry { entry, .. } => Some(&entry.path),
-            Row::Failed { .. } => None,
+            Row::Failed { .. } | Row::Draft { .. } => None,
         }
     }
 }
@@ -275,6 +470,8 @@ enum TreeKey {
     Select(usize),
     Toggle(PathBuf),
     Open(PathBuf),
+    Rename(PathBuf, EntryKind),
+    Trash(PathBuf, EntryKind),
 }
 
 /// The effect of `key` with the row at `current` selected, or `None` for a key the tree
@@ -303,13 +500,15 @@ fn tree_key(rows: &[Row], current: usize, key: &str, rows_per_page: usize) -> Op
         "right" => select(first_child_row(rows, current)),
         "enter" if folder => TreeKey::Toggle(entry.path.clone()),
         "enter" => TreeKey::Open(entry.path.clone()),
+        "f2" => TreeKey::Rename(entry.path.clone(), entry.kind),
+        "delete" => TreeKey::Trash(entry.path.clone(), entry.kind),
         _ => return None,
     })
 }
 
 impl MemorWindow {
     /// The active file's [`path_key`], for its row in the tree.
-    fn active_key(&self) -> Option<String> {
+    pub(super) fn active_key(&self) -> Option<String> {
         let path = self.tabs.get(self.active)?.path.as_deref()?;
         Some(path_key(path))
     }
@@ -344,8 +543,24 @@ impl MemorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Keys typed in a name field in the tree pass by here as well.
+        if !self.tree_focus.is_focused(window) {
+            return;
+        }
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.modified() {
+        let modifiers = &keystroke.modifiers;
+        // Shift+F10 and the menu key open the selected item's menu, as in Explorer.
+        let menu_key = match keystroke.key.as_str() {
+            "menu" => !modifiers.modified(),
+            "f10" => modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform,
+            _ => false,
+        };
+        if menu_key {
+            cx.stop_propagation();
+            self.open_tree_menu_at_cursor(window, cx);
+            return;
+        }
+        if modifiers.modified() {
             return;
         }
         if keystroke.key == "escape" {
@@ -378,7 +593,71 @@ impl MemorWindow {
                 self.open_paths(vec![path], window, cx);
                 self.close_sidebar_overlay(window, cx);
             }
+            TreeKey::Rename(path, kind) => self.start_rename(path, kind, window, cx),
+            TreeKey::Trash(path, kind) => self.ask_to_trash(path, kind, window, cx),
         }
+    }
+
+    /// Shift+F10 or the menu key: the menu of the row the keys act on, just below the row,
+    /// or of the whole tree when it has no rows.
+    fn open_tree_menu_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_key();
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        let rows = tree.rows();
+        let (bounds, offset) = {
+            let state = tree.scroll.0.borrow();
+            (state.base_handle.bounds(), state.base_handle.offset())
+        };
+        let cursor = tree.cursor(&rows, active.as_deref());
+        let row_height = window.pixel_snap(size::TREE_ROW_HEIGHT);
+        let (target, depth, index) = match cursor.map(|index| (index, &rows[index])) {
+            Some((index, Row::Entry { entry, depth, .. })) => (
+                Some(MenuTarget {
+                    path: entry.path.clone(),
+                    kind: entry.kind,
+                }),
+                *depth,
+                index,
+            ),
+            _ => (None, 0, 0),
+        };
+        tree.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        let top = bounds.top() + offset.y + size::TREE_PADDING_TOP;
+        let x =
+            bounds.left() + size::TREE_PADDING_X + size::TREE_INDENT * depth as f32 + size::ICON;
+        let y = if target.is_some() {
+            top + row_height * (index + 1) as f32
+        } else {
+            top
+        };
+        // A row scrolled out of view comes back into it, so the menu opens by the row.
+        if bounds.size.height > row_height {
+            let y = y.clamp(bounds.top(), bounds.bottom() - row_height);
+            self.open_tree_menu(target, point(x, y), true, window, cx);
+            return;
+        }
+        // With no rows there is no list, and so no bounds: the menu opens under the words
+        // shown in place of the tree, lined up with them, one phrase to a line as in a
+        // sidebar of the usual width.
+        let lines = self.tree_message().map_or(0, <[_]>::len);
+        let line = TextStyle {
+            font_size: text::UI_SMALL.into(),
+            ..window.text_style()
+        }
+        .line_height_in_pixels(window.rem_size());
+        let y = size::TAB_BAR_HEIGHT
+            + size::EDITOR_PADDING_TOP
+            + line * lines as f32
+            + size::MENU_OFFSET;
+        self.open_tree_menu(
+            target,
+            point(size::SIDEBAR_MESSAGE_PADDING_X, y),
+            true,
+            window,
+            cx,
+        );
     }
 
     /// A press on a row selects it.
@@ -478,11 +757,55 @@ impl MemorWindow {
                 if let Some(tree) = &mut this.tree {
                     tree.rows = None;
                 }
+                // A name typed in this folder before it was read is checked against it now.
+                this.check_edit_again(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Reads again the open folders at or inside `dir`, after a rename moved them there: a
+    /// read of them in flight was of the old name, and `.gitignore` rules may hold for the
+    /// new one differently. Folders left open inside a closed one are read too, as they are
+    /// not read again when it opens.
+    pub(super) fn read_moved_folders(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let mut moved: Vec<PathBuf> = tree
+            .folders
+            .values()
+            .filter_map(|folder| match &folder.listing {
+                Listing::Read(entries) => Some(entries),
+                _ => None,
+            })
+            .flatten()
+            .filter(|entry| {
+                entry.kind == EntryKind::Dir
+                    && is_within(&entry.path, dir)
+                    && tree.expanded.contains(&path_key(&entry.path))
+            })
+            .map(|entry| entry.path.clone())
+            .collect();
+        moved.sort();
+        moved.dedup();
+        for folder in moved {
+            self.read_folder(folder, cx);
+        }
+    }
+
+    /// Opens a folder in the tree if it is closed. The root is always open.
+    pub(super) fn open_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        let key = path_key(path);
+        if key == path_key(&tree.root) || tree.expanded.contains(&key) {
+            return;
+        }
+        self.toggle_folder(path.to_path_buf(), cx);
     }
 
     fn toggle_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -501,16 +824,10 @@ impl MemorWindow {
 
     /// The tree for the sidebar, or a message when there is nothing to list. Messages come
     /// in phrases, so Japanese wraps between them rather than mid-word.
-    pub(super) fn tree_element(
-        &mut self,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Result<AnyElement, &'static [&'static str]> {
-        let active = self.active_key();
-        // The selected row is outlined only while the keys go to the tree.
-        let focused = self.tree_focus.is_focused(window) && window.is_window_active();
-        let Some(tree) = &mut self.tree else {
-            return Err(if self.vault_root.is_some() {
+    /// The words the sidebar shows in place of the tree, when there are no rows to show.
+    fn tree_message(&self) -> Option<&'static [&'static str]> {
+        let Some(tree) = &self.tree else {
+            return Some(if self.vault_root.is_some() {
                 &[]
             } else {
                 &[
@@ -522,19 +839,40 @@ impl MemorWindow {
         };
         match tree.folders.get(&path_key(&tree.root)).map(|f| &f.listing) {
             // The first read is quick, so a loading message would only flash.
-            None | Some(Listing::NotRead) => return Err(&[]),
-            Some(Listing::Failed) => return Err(&["このフォルダを", "読み込めませんでした。"]),
-            Some(Listing::Read(entries)) if entries.is_empty() => {
-                return Err(&[
+            None | Some(Listing::NotRead) => Some(&[]),
+            Some(Listing::Failed) => Some(&["このフォルダを", "読み込めませんでした。"]),
+            Some(Listing::Read(entries))
+                if entries.is_empty() && tree.draft_in(&path_key(&tree.root)).is_none() =>
+            {
+                Some(&[
                     "このフォルダには、",
                     "表示できるファイルや",
                     "フォルダがありません。",
-                ]);
+                ])
             }
-            Some(Listing::Read(_)) => {}
+            Some(Listing::Read(_)) => None,
         }
+    }
+
+    pub(super) fn tree_element(
+        &mut self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Result<AnyElement, &'static [&'static str]> {
+        let active = self.active_key();
+        // The selected row is outlined only while the keys go to the tree, or to its menu on
+        // that row: the outline shows what the menu will change.
+        let focused = self.tree_focus.is_focused(window) && window.is_window_active();
+        let menu_on_row =
+            (self.tree_menu.as_ref()).is_some_and(|(menu, _)| menu.read(cx).on_item());
+        if let Some(message) = self.tree_message() {
+            return Err(message);
+        }
+        let Some(tree) = &mut self.tree else {
+            return Err(&[]);
+        };
         let rows = tree.rows();
-        let cursor = if focused {
+        let cursor = if focused || menu_on_row {
             tree.cursor(&rows, active.as_deref())
         } else {
             None
@@ -546,12 +884,40 @@ impl MemorWindow {
             tree.reveal = false;
             tree.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         }
+        let edit_row = tree.edit_row(&rows);
+        if let (Some(index), Some(edit)) = (edit_row, &mut tree.edit)
+            && edit.reveal
+        {
+            edit.reveal = false;
+            tree.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+        let field = edit_row.and_then(|index| {
+            let edit = tree.edit.as_ref()?;
+            Some(EditRow {
+                index,
+                field: edit.field.clone(),
+                markdown: is_markdown(Path::new(&edit.initial)),
+                problem: edit.problem.is_some(),
+            })
+        });
+        let problem = edit_row.and_then(|index| {
+            let problem = tree.edit.as_ref()?.problem.clone()?;
+            Some(problem_box(index, &tree.scroll, problem, window))
+        });
         let this = cx.entity();
         let list = uniform_list("file-tree", rows.len(), move |range, _, _| {
             range
                 .map(|index| {
                     let row = &rows[index];
-                    tree_row(index, row, active.as_deref(), cursor == Some(index), &this)
+                    let field = field.as_ref().filter(|edit| edit.index == index);
+                    tree_row(
+                        index,
+                        row,
+                        active.as_deref(),
+                        cursor == Some(index),
+                        field,
+                        &this,
+                    )
                 })
                 .collect::<Vec<_>>()
         })
@@ -564,8 +930,71 @@ impl MemorWindow {
             .size_full()
             .child(list)
             .child(list_scrollbar(&tree.scroll, false))
+            .children(problem)
             .into_any_element())
     }
+}
+
+/// The row whose name is being typed, and its field.
+struct EditRow {
+    index: usize,
+    field: Entity<SearchField>,
+    /// The field started with a Markdown file's name, which picks a new note's icon.
+    markdown: bool,
+    /// The name in it cannot be used; see `problem_box`.
+    problem: bool,
+}
+
+/// Why the name typed cannot be used, in a box just under the field, over the rows below;
+/// above the field when it is near the bottom of the tree.
+fn problem_box(
+    index: usize,
+    scroll: &UniformListScrollHandle,
+    problem: SharedString,
+    window: &Window,
+) -> AnyElement {
+    let (bounds, offset) = {
+        let state = scroll.0.borrow();
+        (state.base_handle.bounds(), state.base_handle.offset())
+    };
+    let row = window.pixel_snap(size::TREE_ROW_HEIGHT);
+    let top = size::TREE_PADDING_TOP + row * index as f32 + offset.y;
+    let near_bottom = top + row * 3. > bounds.size.height;
+    // As wide as the rows, however deep the field is: the reason fits on fewer lines, and
+    // the box covers the rows it lies over whole rather than leave their icons showing.
+    div()
+        .absolute()
+        .left(size::TREE_PADDING_X)
+        .right(size::TREE_PADDING_X)
+        .map(|problem_box| {
+            if near_bottom {
+                problem_box.bottom(bounds.size.height - top + px(1.))
+            } else {
+                problem_box.top(top + row - px(1.))
+            }
+        })
+        .px(size::MENU_ROW_PADDING_X)
+        .py(size::MENU_PADDING)
+        .flex()
+        .items_start()
+        .gap(size::NOTICE_ICON_GAP)
+        .bg(color::surface_bg())
+        .border_1()
+        .border_color(color::notice_error())
+        .rounded(size::BUTTON_RADIUS)
+        .text_size(text::UI_SMALL)
+        .text_color(color::text())
+        // A mark, as on the status bar's errors, so it does not rely on color alone.
+        .child(
+            div()
+                .flex_none()
+                .h(window.line_height())
+                .flex()
+                .items_center()
+                .child(icon(NOTICE_ERROR, size::ICON).text_color(color::notice_error())),
+        )
+        .child(div().flex_1().min_w_0().child(problem))
+        .into_any_element()
 }
 
 fn tree_row(
@@ -573,6 +1002,7 @@ fn tree_row(
     row: &Row,
     active: Option<&str>,
     is_cursor: bool,
+    field: Option<&EditRow>,
     this: &gpui::Entity<MemorWindow>,
 ) -> AnyElement {
     let base = |depth: usize| {
@@ -592,6 +1022,19 @@ fn tree_row(
             .text_color(color::text_muted())
             .child("読み込めませんでした")
             .into_any_element(),
+        Row::Draft { depth, kind } => {
+            let (chevron, kind_icon) = match kind {
+                EntryKind::Dir => (Some(CHEVRON_RIGHT), FOLDER),
+                EntryKind::File if field.is_some_and(|field| field.markdown) => {
+                    (None, FILE_MARKDOWN)
+                }
+                EntryKind::File => (None, FILE_TEXT),
+            };
+            base(*depth)
+                .child(row_icons(chevron, kind_icon))
+                .children(field.map(|field| field_box(&field.field, field.problem)))
+                .into_any_element()
+        }
         Row::Entry {
             depth,
             entry,
@@ -605,11 +1048,22 @@ fn tree_row(
                 (EntryKind::File, _) if is_markdown(&entry.path) => (None, FILE_MARKDOWN),
                 (EntryKind::File, _) => (None, FILE_TEXT),
             };
+            if let Some(field) = field {
+                return base(*depth)
+                    .child(row_icons(chevron, kind_icon))
+                    .child(field_box(&field.field, field.problem))
+                    .into_any_element();
+            }
             let path = entry.path.clone();
             let pressed = entry.path.clone();
+            let target = MenuTarget {
+                path: entry.path.clone(),
+                kind: entry.kind,
+            };
             let kind = entry.kind;
             let this = this.clone();
             let pressed_in = this.clone();
+            let menu_in = this.clone();
             base(*depth)
                 .relative()
                 .cursor_pointer()
@@ -642,11 +1096,15 @@ fn tree_row(
                         }
                     });
                 })
-                // Files keep the chevron's space empty, so all icons in a folder line up.
-                .child(div().flex_none().size(size::ICON).children(
-                    chevron.map(|path| icon(path, size::ICON).text_color(color::text_muted())),
-                ))
-                .child(icon(kind_icon, size::ICON).text_color(color::text_muted()))
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    // Not the whole tree's menu, which a press between the rows opens.
+                    cx.stop_propagation();
+                    let target = target.clone();
+                    menu_in.update(cx, |this, cx| {
+                        this.open_tree_menu(Some(target), event.position, false, window, cx);
+                    });
+                })
+                .child(row_icons(chevron, kind_icon))
                 .child(
                     div()
                         .min_w_0()
@@ -671,6 +1129,46 @@ fn tree_row(
                 .into_any_element()
         }
     }
+}
+
+/// The chevron of a folder and the icon of the item. Files keep the chevron's space empty,
+/// so all icons in a folder line up.
+fn row_icons(chevron: Option<&'static str>, kind_icon: &'static str) -> impl IntoElement {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .child(
+            div().flex_none().size(size::ICON).children(
+                chevron.map(|path| icon(path, size::ICON).text_color(color::text_muted())),
+            ),
+        )
+        .child(icon(kind_icon, size::ICON).text_color(color::text_muted()))
+}
+
+/// The field a name is typed in, where the name would be: framed like the search bar's field
+/// with the focus, over the same space the keyboard outline takes.
+/// The name field in a row. Its border takes the error color while `problem_box` shows why
+/// the name cannot be used.
+fn field_box(field: &Entity<SearchField>, problem: bool) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .ml(size::TREE_ICON_GAP - size::TREE_FIELD_PADDING_X)
+        .h(size::TREE_ROW_HEIGHT - size::TREE_OUTLINE_INSET_Y * 2.)
+        .px(size::TREE_FIELD_PADDING_X - size::BORDER)
+        .flex()
+        .items_center()
+        .bg(color::surface_bg())
+        .border_1()
+        .border_color(if problem {
+            color::notice_error()
+        } else {
+            color::field_focus_border()
+        })
+        .rounded(size::BUTTON_RADIUS)
+        .text_color(color::text())
+        .child(field.clone())
 }
 
 #[cfg(test)]
@@ -798,5 +1296,114 @@ mod tests {
         tree.selected = Some(PathBuf::from(r"C:\v\gone.md"));
         let active = path_key(Path::new(r"C:\v\z.md"));
         assert_eq!(tree.cursor(&rows, Some(&active)), Some(6));
+    }
+
+    fn listed(path: &str, kind: EntryKind) -> TreeEntry {
+        let path = PathBuf::from(path);
+        TreeEntry {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            path,
+            kind,
+        }
+    }
+
+    /// C:\v holding `a` and `z.md`, with `a` and `a\b` open, and a file selected in `b`.
+    fn read_tree() -> Tree {
+        let mut tree = Tree::new(PathBuf::from(r"C:\v"));
+        tree.install(
+            Path::new(r"C:\v"),
+            vec![
+                listed(r"C:\v\a", EntryKind::Dir),
+                listed(r"C:\v\z.md", EntryKind::File),
+            ],
+        );
+        tree.install(
+            Path::new(r"C:\v\a"),
+            vec![
+                listed(r"C:\v\a\b", EntryKind::Dir),
+                listed(r"C:\v\a\a1.md", EntryKind::File),
+            ],
+        );
+        tree.install(
+            Path::new(r"C:\v\a\b"),
+            vec![listed(r"C:\v\a\b\x.md", EntryKind::File)],
+        );
+        tree.expanded.insert(path_key(Path::new(r"C:\v\a")));
+        tree.expanded.insert(path_key(Path::new(r"C:\v\a\b")));
+        tree.selected = Some(PathBuf::from(r"C:\v\a\b\x.md"));
+        tree
+    }
+
+    fn paths(tree: &mut Tree) -> Vec<String> {
+        tree.rows()
+            .iter()
+            .filter_map(Row::path)
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_renamed_folder_stays_open_with_what_was_read_in_it() {
+        let mut tree = read_tree();
+        // The folder holding it is read again first, as after a rename.
+        tree.install(
+            Path::new(r"C:\v"),
+            vec![
+                listed(r"C:\v\企画", EntryKind::Dir),
+                listed(r"C:\v\z.md", EntryKind::File),
+            ],
+        );
+        tree.rebase(Path::new(r"C:\v\a"), Path::new(r"C:\v\企画"));
+        assert_eq!(
+            paths(&mut tree),
+            [
+                r"C:\v\企画",
+                r"C:\v\企画\b",
+                r"C:\v\企画\b\x.md",
+                r"C:\v\企画\a1.md",
+                r"C:\v\z.md",
+            ]
+        );
+        assert_eq!(tree.selected, Some(PathBuf::from(r"C:\v\企画\b\x.md")));
+        assert!(tree.lists(Path::new(r"C:\v"), Path::new(r"C:\V\企画")));
+        assert_eq!(
+            tree.names_in(Path::new(r"C:\v\企画")),
+            Some(vec!["b".to_string(), "a1.md".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_trashed_folder_is_forgotten_and_the_cursor_moves_to_the_next_row() {
+        let mut tree = read_tree();
+        let row = tree.row_index(Path::new(r"C:\v\a")).unwrap();
+        tree.install(
+            Path::new(r"C:\v"),
+            vec![listed(r"C:\v\z.md", EntryKind::File)],
+        );
+        tree.forget(Path::new(r"C:\v\a"));
+        assert!(tree.expanded.is_empty());
+        assert_eq!(tree.folders.len(), 1);
+        tree.select_near(row);
+        assert_eq!(tree.selected, Some(PathBuf::from(r"C:\v\z.md")));
+        // With the last row gone, the one above it.
+        let mut tree = read_tree();
+        tree.install(Path::new(r"C:\v"), vec![listed(r"C:\v\a", EntryKind::Dir)]);
+        tree.select_near(5);
+        assert_eq!(tree.selected, Some(PathBuf::from(r"C:\v\a\a1.md")));
+    }
+
+    #[test]
+    fn a_new_item_goes_in_the_selected_folder_or_beside_the_selected_file() {
+        let mut tree = read_tree();
+        assert_eq!(tree.creation_parent(None), PathBuf::from(r"C:\v\a\b"));
+        tree.selected = Some(PathBuf::from(r"C:\v\a\b"));
+        assert_eq!(tree.creation_parent(None), PathBuf::from(r"C:\v\a\b"));
+        tree.selected = None;
+        let active = path_key(Path::new(r"C:\v\a\a1.md"));
+        assert_eq!(
+            tree.creation_parent(Some(&active)),
+            PathBuf::from(r"C:\v\a")
+        );
+        assert_eq!(tree.creation_parent(None), PathBuf::from(r"C:\v"));
     }
 }

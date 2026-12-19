@@ -141,10 +141,16 @@ impl RenderOnce for StatusBar {
                         notice
                             .child(icon(NOTICE_ERROR, size::ICON).text_color(color::notice_error()))
                     })
-                    .children(
-                        self.notice
-                            .map(|notice| div().min_w_0().truncate().child(notice.text)),
-                    ),
+                    // A notice too long for the bar ends in "…"; resting the pointer on it
+                    // shows the whole of it.
+                    .children(self.notice.map(|notice| {
+                        div()
+                            .id("notice")
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(Tooltip::above_status_bar(notice.text.clone()))
+                            .child(notice.text)
+                    })),
             )
             .child(
                 div()

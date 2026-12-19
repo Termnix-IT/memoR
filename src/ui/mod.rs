@@ -1,6 +1,6 @@
 //! Main window: its state, actions, key bindings, notices and layout. The window's methods
 //! are split by topic into `tabs`, `files`, `disk`, `persistence`, `tree`, `quick_open`,
-//! `go_to_line`, `display` and `encoding_menu`.
+//! `go_to_line`, `display`, `encoding_menu`, `tree_edit` and `tree_menu`.
 
 mod disk;
 mod display;
@@ -21,6 +21,8 @@ mod tabs;
 mod title_bar;
 mod tooltip;
 mod tree;
+mod tree_edit;
+mod tree_menu;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -56,6 +58,8 @@ use status_bar::{Notice, StatusBar, StatusButton, StatusItem, group_digits};
 use tab_bar::{Breadcrumb, TabBar, TabDrop, TabItem};
 use title_bar::CaptionButtons;
 use tree::Tree;
+use tree_menu::TreeMenu;
+use workspace::EntryKind;
 
 const KEY_CONTEXT: &str = "MemorWindow";
 const APP_NAME: &str = "memoR";
@@ -371,6 +375,24 @@ pub struct MemorWindow {
     /// The Ctrl+G box, while it is open.
     go_to_line: Option<(Entity<LineBox>, Subscription)>,
     encoding_menu: Option<(Entity<EncodingMenu>, Subscription)>,
+    /// The tree's menu, while it is open.
+    tree_menu: Option<(Entity<TreeMenu>, Subscription)>,
+    /// The item being renamed from the tree, and its new path, from the moment the new name
+    /// is sent to the disk until its tabs follow it. Saves of files at or inside either
+    /// wait, and so does closing the window, which would record the tabs under the old name.
+    /// One change at a time: renaming and moving to the Recycle Bin wait for each other.
+    renaming: Option<(PathBuf, PathBuf)>,
+    /// The item on its way to the Recycle Bin. Delete waits for it, and so do saves of files
+    /// at or inside it and closing the window, as with `renaming`.
+    trashing: Option<PathBuf>,
+    /// Closing the window waits for `renaming` or `trashing` to finish.
+    close_after_file_op: bool,
+    /// Numbers the changes made from the tree's name field.
+    file_op_serial: u64,
+    /// Saves under way, in all tabs, closed ones too, from the start to the end, questions
+    /// included. A rename or a move to the Recycle Bin waits for them: a save as a new file
+    /// could be writing to, or about to write to, the name or the folder in question.
+    saves_running: Rc<Cell<usize>>,
     /// Where the status bar last drew the encoding, which the encoding list opens above.
     encoding_anchor: Rc<Cell<Bounds<Pixels>>>,
     /// The search bar, made the first time it opens. It is kept while closed, with its query
@@ -540,6 +562,12 @@ impl MemorWindow {
             quick_open: None,
             go_to_line: None,
             encoding_menu: None,
+            tree_menu: None,
+            renaming: None,
+            trashing: None,
+            close_after_file_op: false,
+            file_op_serial: 0,
+            saves_running: Rc::default(),
             encoding_anchor: Rc::default(),
             find: None,
             vault_files: None,
@@ -655,7 +683,7 @@ impl MemorWindow {
 
     fn set_sidebar_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Keys pressed in a closed sidebar would go nowhere.
-        if !open && self.tree_focus.is_focused(window) {
+        if !open && self.tree_focus.contains_focused(window, cx) {
             self.focus_active(window, cx);
         }
         // Files may have changed while it was closed; there is no file watching in v0.1.
@@ -678,7 +706,7 @@ impl MemorWindow {
         if !self.sidebar_overlay || !self.sidebar_shown(window) {
             return;
         }
-        if self.tree_focus.is_focused(window) {
+        if self.tree_focus.contains_focused(window, cx) {
             self.focus_active(window, cx);
         }
         self.sidebar_overlay = false;
@@ -759,8 +787,9 @@ impl Render for MemorWindow {
         let docked_width = sidebar::docked_width(self.sidebar_width, viewport.width);
         if docked_width.is_some() || !self.sidebar_open {
             self.sidebar_overlay = false;
-        } else if self.tree_focus.is_focused(window) {
-            // Narrowing the window while the keys are in the tree keeps it on screen.
+        } else if self.tree_focus.contains_focused(window, cx) {
+            // Narrowing the window while the keys are in the tree, or in a name typed there,
+            // keeps it on screen.
             self.sidebar_overlay = true;
         }
         let sidebar_shown = self.sidebar_open && (docked_width.is_some() || self.sidebar_overlay);
@@ -940,11 +969,36 @@ impl Render for MemorWindow {
                 bar.on_toggle_sidebar(toggle_sidebar.clone())
             });
         let vault = self.vault_root.is_some();
+        // Items can be made once the tree's folder has been read.
+        let can_create = self.tree.as_ref().is_some_and(Tree::root_read);
         let sidebar = tree.map(|(title, tree)| {
             match tree {
                 Ok(list) => Sidebar::new(title, Vec::<SharedString>::new()).body(list),
                 Err(message) => Sidebar::new(title, message.iter().copied()),
             }
+            .when(can_create, |sidebar| {
+                let note = this.clone();
+                let folder = this.clone();
+                let menu = this.clone();
+                sidebar
+                    .on_new(
+                        move |window, cx| {
+                            note.update(cx, |this, cx| {
+                                this.start_new_here(EntryKind::File, window, cx)
+                            });
+                        },
+                        move |window, cx| {
+                            folder.update(cx, |this, cx| {
+                                this.start_new_here(EntryKind::Dir, window, cx)
+                            });
+                        },
+                    )
+                    .on_context_menu(move |position, window, cx| {
+                        menu.update(cx, |this, cx| {
+                            this.open_tree_menu(None, position, false, window, cx)
+                        });
+                    })
+            })
             .vault(vault)
             .dimmed(scrim)
             .width(
@@ -1094,6 +1148,7 @@ impl Render for MemorWindow {
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
             .children(self.go_to_line.as_ref().map(|(view, _)| view.clone()))
             .children(self.encoding_menu.as_ref().map(|(view, _)| view.clone()))
+            .children(self.tree_menu.as_ref().map(|(view, _)| view.clone()))
             // Last, so a press there only resizes the window, even with a layer open. Not during
             // a drag: a tab or a file let go there must still land.
             .children(

@@ -71,7 +71,9 @@ impl MemorWindow {
         cx.notify();
     }
 
-    fn scan_vault(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    /// Lists the Vault's files again, in place of a scan still running. `vault_scan` is set
+    /// while it runs.
+    pub(super) fn scan_vault(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(previous) = self.vault_scan.replace(cancel.clone()) {
             previous.store(true, Ordering::Relaxed);
@@ -88,6 +90,13 @@ impl MemorWindow {
             }
             let files = Arc::new(files);
             this.update(cx, |this, cx| {
+                if this
+                    .vault_scan
+                    .as_ref()
+                    .is_some_and(|running| Arc::ptr_eq(running, &cancel))
+                {
+                    this.vault_scan = None;
+                }
                 this.vault_files = Some(files.clone());
                 if let Some((view, _)) = &this.quick_open {
                     view.update(cx, |view, cx| view.set_candidates(files, cx));

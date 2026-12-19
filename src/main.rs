@@ -8,6 +8,7 @@
 mod assets;
 mod config;
 mod document;
+mod file_ops;
 mod fuzzy;
 mod instance;
 mod markdown;
