@@ -106,6 +106,27 @@ pub fn list_dir(root: &Path, dir: &Path) -> io::Result<Vec<TreeEntry>> {
     Ok(result.into_iter().map(|(_, entry)| entry).collect())
 }
 
+/// Orders paths relative to the Vault root (`/` between folders) as the tree lists them:
+/// at each level folders come before files, then names in the tree's order.
+pub fn tree_order(a: &str, b: &str) -> Ordering {
+    let (mut left, mut right) = (a.split('/').peekable(), b.split('/').peekable());
+    loop {
+        match (left.next(), right.next()) {
+            (Some(x), Some(y)) if x == y => {}
+            (Some(x), Some(y)) => {
+                let (x_folder, y_folder) = (left.peek().is_some(), right.peek().is_some());
+                return y_folder
+                    .cmp(&x_folder)
+                    .then_with(|| natural_cmp(&x.to_lowercase(), &y.to_lowercase()))
+                    .then_with(|| x.cmp(y));
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+}
+
 // Compare digit runs by magnitude without converting them to fixed-size integers.
 fn natural_cmp(mut a: &str, mut b: &str) -> Ordering {
     fn number(s: &str) -> (&str, &str) {
@@ -465,6 +486,32 @@ mod tests {
                 Path::new(r"\\?\UNC\server\share\vault\a.txt")
             ),
             ["a.txt"]
+        );
+    }
+
+    #[test]
+    fn scanned_paths_sort_as_the_tree_lists_them() {
+        let mut paths = vec![
+            "z.md",
+            "a.md",
+            "読書/本のメモ 10.md",
+            "読書/本のメモ 9.md",
+            "2026/12/b.md",
+            "2026/a.md",
+            "B/x.md",
+        ];
+        paths.sort_by(|a, b| tree_order(a, b));
+        assert_eq!(
+            paths,
+            vec![
+                "2026/12/b.md",
+                "2026/a.md",
+                "B/x.md",
+                "読書/本のメモ 9.md",
+                "読書/本のメモ 10.md",
+                "a.md",
+                "z.md",
+            ]
         );
     }
 }

@@ -239,6 +239,7 @@ impl MemorWindow {
         self.tab_scroll.scroll_to_item(index);
         self.start_loading(index, window, cx);
         self.focus_active(window, cx);
+        self.reveal_pending_spot(window, cx);
         self.sync_tree(cx);
         cx.notify();
     }
@@ -376,11 +377,15 @@ impl MemorWindow {
             }
         }
         // The window held the keys while the tab loaded; leave them where the user has put
-        // them since, such as in the tree.
-        if index == self.active
-            && (self.focus_handle.is_focused(window) || window.focused(cx).is_none())
-        {
-            self.focus_active(window, cx);
+        // them since, such as in the tree. Moving to a search result takes the keys, so a
+        // line found earlier is let go then.
+        if index == self.active {
+            if self.focus_handle.is_focused(window) || window.focused(cx).is_none() {
+                self.focus_active(window, cx);
+                self.reveal_pending_spot(window, cx);
+            } else {
+                self.pending_spot = None;
+            }
         }
         if std::mem::take(&mut self.tabs[index].close_requested) {
             self.request_close_tab(index, window, cx);

@@ -1,6 +1,6 @@
 //! Main window: its state, actions, key bindings, notices and layout. The window's methods
 //! are split by topic into `tabs`, `files`, `disk`, `persistence`, `tree`, `quick_open`,
-//! `go_to_line`, `display`, `encoding_menu`, `tree_edit` and `tree_menu`.
+//! `vault_search`, `go_to_line`, `display`, `encoding_menu`, `tree_edit` and `tree_menu`.
 
 mod disk;
 mod display;
@@ -23,6 +23,7 @@ mod tooltip;
 mod tree;
 mod tree_edit;
 mod tree_menu;
+mod vault_search;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -59,6 +60,7 @@ use tab_bar::{Breadcrumb, TabBar, TabDrop, TabItem};
 use title_bar::CaptionButtons;
 use tree::Tree;
 use tree_menu::TreeMenu;
+use vault_search::{Spot, VaultSearch};
 use workspace::EntryKind;
 
 const KEY_CONTEXT: &str = "MemorWindow";
@@ -82,6 +84,7 @@ actions!(
         Save,
         SaveAs,
         QuickOpenFile,
+        SearchVault,
         Find,
         FindAndReplace,
         FindNext,
@@ -116,6 +119,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-s", Save, context),
         KeyBinding::new("ctrl-shift-s", SaveAs, context),
         KeyBinding::new("ctrl-p", QuickOpenFile, context),
+        KeyBinding::new("ctrl-shift-f", SearchVault, context),
         // In the text and in the search bar's fields, gpui-base takes Ctrl+F and Ctrl+H first
         // and passes them on; see `on_search_shortcuts` in `render`.
         KeyBinding::new("ctrl-f", Find, context),
@@ -372,6 +376,13 @@ pub struct MemorWindow {
     /// Numbers folder reads, so only the newest read of a folder is kept.
     tree_reads: u64,
     quick_open: Option<(Entity<QuickOpen>, Subscription)>,
+    /// The Vault search (Ctrl+Shift+F), while it is open.
+    vault_search: Option<(Entity<VaultSearch>, Subscription)>,
+    /// What the Vault search last searched for, which it shows again when it next opens.
+    last_vault_query: String,
+    /// Where a file opened from the Vault search puts the caret once its text is in, by
+    /// [`files::path_key`].
+    pending_spot: Option<(String, Spot)>,
     /// The Ctrl+G box, while it is open.
     go_to_line: Option<(Entity<LineBox>, Subscription)>,
     encoding_menu: Option<(Entity<EncodingMenu>, Subscription)>,
@@ -560,6 +571,9 @@ impl MemorWindow {
             tree_stale: true,
             tree_reads: 0,
             quick_open: None,
+            vault_search: None,
+            last_vault_query: String::new(),
+            pending_spot: None,
             go_to_line: None,
             encoding_menu: None,
             tree_menu: None,
@@ -655,6 +669,10 @@ impl MemorWindow {
     }
 
     fn show_open_error(&mut self, path: &Path, error: &OpenError, cx: &mut Context<Self>) {
+        // A spot the Vault search left for this file is not for a later opening of it.
+        if (self.pending_spot.as_ref()).is_some_and(|(key, _)| *key == files::path_key(path)) {
+            self.pending_spot = None;
+        }
         let name = file_label(path);
         let message = match error {
             OpenError::NotText => {
@@ -753,7 +771,10 @@ impl MemorWindow {
     fn title_bar_scrim(&self, window: &Window) -> Option<Rgba> {
         if window.has_active_prompt() {
             Some(color::scrim())
-        } else if self.quick_open.is_some() || self.go_to_line.is_some() {
+        } else if self.quick_open.is_some()
+            || self.vault_search.is_some()
+            || self.go_to_line.is_some()
+        {
             Some(color::quick_open_scrim())
         } else {
             None
@@ -1091,6 +1112,7 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::quick_open_file))
+            .on_action(cx.listener(Self::search_vault))
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::find_and_replace))
             .on_action(cx.listener(Self::find_next))
@@ -1146,6 +1168,7 @@ impl Render for MemorWindow {
             .children(resize_handle)
             .children(overlay_sidebar)
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
+            .children(self.vault_search.as_ref().map(|(view, _)| view.clone()))
             .children(self.go_to_line.as_ref().map(|(view, _)| view.clone()))
             .children(self.encoding_menu.as_ref().map(|(view, _)| view.clone()))
             .children(self.tree_menu.as_ref().map(|(view, _)| view.clone()))

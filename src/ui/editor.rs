@@ -2,7 +2,9 @@
 //! module that calls gpui-base APIs, so a gpui-base upgrade only has to be absorbed here
 //! (see DESIGN.md §5).
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Edges, Entity, EntityInputHandler as _,
@@ -98,6 +100,9 @@ pub struct Editor {
     /// costs little. `None` when no text can make the tab clean, such as unsaved text
     /// restored from a session.
     saved: Option<Rope>,
+    /// Cleared once the caret is placed some other way, so the cursor saved in the session,
+    /// put back after the first frame, does not take the caret from a line just gone to.
+    restore_cursor: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -158,13 +163,17 @@ impl Editor {
         );
         // The file may have changed since the cursor was saved, so keep it inside the text.
         let cursor = text.floor_char_boundary(cursor);
+        let restore_cursor = Rc::new(Cell::new(cursor > 0));
         if cursor > 0 {
             // Scrolling to the caret needs a laid-out frame, so restore it after the first one.
             // Setting the selection, unlike setting the cursor position, leaves the focus
             // where it is: in the tree, or in a dialog asking whether to save.
             let input = input.clone();
+            let restore = restore_cursor.clone();
             window.on_next_frame(move |_, cx| {
-                input.update(cx, |state, cx| state.set_selected_range(cursor..cursor, cx));
+                if restore.get() {
+                    input.update(cx, |state, cx| state.set_selected_range(cursor..cursor, cx));
+                }
             });
         }
         let saved = Some(input.read(cx).text().clone());
@@ -176,6 +185,7 @@ impl Editor {
             current_match: None,
             decorated: false,
             saved,
+            restore_cursor,
             _subscriptions: vec![subscription],
         };
         editor.refresh_stats(cx);
@@ -280,6 +290,19 @@ impl Editor {
     /// focuses the text. A line that was out of view is brought to a third of the way down,
     /// where the eye finds it more easily than at the edge gpui-base scrolls it to.
     pub fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to_line(line, false, window, cx);
+    }
+
+    /// [`Self::go_to_line`]; with `caret_in_view`, a line that does not wrap is scrolled
+    /// sideways as far as the caret needs, in place of back to its start.
+    fn move_to_line(
+        &mut self,
+        line: usize,
+        caret_in_view: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_cursor.set(false);
         let input = self.input.clone();
         let visible_before = input.update(cx, |state, cx| {
             let last = state.text().lines_len().max(1);
@@ -302,11 +325,18 @@ impl Editor {
                     };
                     // For a line it had not laid out, gpui-base keeps the sideways scroll, which
                     // can leave the start of the line out of view when lines do not wrap.
-                    if offset.x != px(0.) {
-                        state.set_scroll_offset(point(px(0.), offset.y), cx);
+                    let bounds = geometry.input_bounds();
+                    // How far the caret is from the start of the line, however it is scrolled.
+                    let from_start = geometry.cursor_bounds().right() - bounds.left() - offset.x;
+                    let x = if caret_in_view && from_start > bounds.size.width {
+                        bounds.size.width * (2. / 3.) - from_start
+                    } else {
+                        px(0.)
+                    };
+                    if offset.x != x {
+                        state.set_scroll_offset(point(x, offset.y), cx);
                     }
                     // The vertical offset is 0 at the top and falls as the text scrolls down.
-                    let bounds = geometry.input_bounds();
                     let target = bounds.top() + bounds.size.height / 3.;
                     let shift = target - geometry.cursor_bounds().top();
                     state.set_scroll_y_f64(state.scroll_y_f64() + f64::from(f32::from(shift)), cx);
@@ -315,10 +345,32 @@ impl Editor {
         });
     }
 
+    /// Moves to `line` as [`Self::go_to_line`] does and selects `columns` in it, byte offsets
+    /// within the line kept inside it: a match the Vault search found. The file may have
+    /// changed since, so the selection only lands on whole characters within the line.
+    pub fn select_in_line(
+        &mut self,
+        line: usize,
+        columns: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_to_line(line, true, window, cx);
+        self.input.update(cx, |state, cx| {
+            let text = state.text();
+            let row = line.clamp(1, text.lines_len().max(1)) - 1;
+            let start = text.line_start_offset(row);
+            let length = text.line_len(row);
+            let range = start + columns.start.min(length)..start + columns.end.min(length);
+            state.set_selected_range(range, cx);
+        });
+    }
+
     /// The selected text, when it is not empty and stays on one line: what Ctrl+F searches for.
+    /// Not when it holds a tab, which the search field drops, leaving other text to find.
     pub fn selection_for_search(&self, cx: &App) -> Option<String> {
         let selected = self.input.read(cx).selected_text().to_string();
-        (!selected.is_empty() && !selected.contains('\n')).then_some(selected)
+        (!selected.is_empty() && !selected.contains(['\n', '\t'])).then_some(selected)
     }
 
     /// Highlights the matches of `query`, or ends the search when it is empty. The caret does

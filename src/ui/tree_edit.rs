@@ -759,7 +759,8 @@ impl MemorWindow {
         kept_changed
     }
 
-    /// Keeps the Ctrl+P list in step with a change made here, until the next scan.
+    /// Keeps the list of the Vault's files for Ctrl+P and the Vault search in step with a
+    /// change made here, until the next scan.
     fn patch_vault_files(&mut self, change: VaultChange, cx: &mut Context<Self>) {
         let Some(root) = self.vault_root.clone() else {
             return;
@@ -782,10 +783,7 @@ impl MemorWindow {
             VaultChange::Removed(path) => FileChange::Removed(relative(path)),
         };
         let files = Arc::new(patch_files(files, change));
-        self.vault_files = Some(files.clone());
-        if let Some((view, _)) = &self.quick_open {
-            view.update(cx, |view, cx| view.set_candidates(files, cx));
-        }
+        self.share_vault_files(files, cx);
     }
 }
 

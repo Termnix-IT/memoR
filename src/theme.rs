@@ -59,15 +59,17 @@ pub mod color {
             ..tab_hover_bg()
         }
     }
+    /// Twice `hover_bg`, so the row Enter opens stands apart from the one under the mouse.
     pub fn selected_bg() -> Rgba {
-        rgba(0xFFFFFF17)
+        rgba(0xFFFFFF1F)
     }
-    /// Scrollbar thumbs, in the editor and in lists. The track stays transparent.
+    /// Scrollbar thumbs, in the editor and in lists. The track stays transparent. Brighter
+    /// than `selected_bg` over a surface, so a thumb over the selected row stays in view.
     pub fn scrollbar_thumb() -> Rgba {
-        rgb(0x2A2A2A)
+        rgb(0x4A4A4A)
     }
     pub fn scrollbar_thumb_hover() -> Rgba {
-        rgb(0x3A3A3A)
+        rgb(0x5A5A5A)
     }
     /// Body text at 16% opacity, so selection adds no new hue.
     pub fn selection() -> Rgba {
@@ -234,6 +236,12 @@ pub mod size {
     pub const QUICK_OPEN_LIST_PADDING_Y: Pixels = px(4.);
     /// The Ctrl+P list grows up to this many rows, then scrolls.
     pub const QUICK_OPEN_VISIBLE_ROWS: usize = 12;
+    /// The Vault search box, drawn like the Ctrl+P box but wider, for lines of text.
+    pub const VAULT_SEARCH_WIDTH: Pixels = px(720.);
+    pub const VAULT_SEARCH_VISIBLE_ROWS: usize = 14;
+    /// Line numbers are right-aligned in at least this width, so the lines after them start
+    /// together.
+    pub const VAULT_SEARCH_LINE_NUMBER_WIDTH: Pixels = px(36.);
     pub const FIND_BAR_WIDTH: Pixels = px(440.);
     /// Gap between the search bar and the top and right edges of the editor.
     pub const FIND_BAR_MARGIN: Pixels = px(12.);

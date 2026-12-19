@@ -71,6 +71,18 @@ impl MemorWindow {
         cx.notify();
     }
 
+    /// Keeps a new list of the Vault's files for the next Ctrl+P or Vault search, and hands
+    /// it to the ones open.
+    pub(super) fn share_vault_files(&mut self, files: Arc<Vec<String>>, cx: &mut Context<Self>) {
+        self.vault_files = Some(files.clone());
+        if let Some((view, _)) = &self.quick_open {
+            view.update(cx, |view, cx| view.set_candidates(files.clone(), cx));
+        }
+        if let Some((view, _)) = &self.vault_search {
+            view.update(cx, |view, cx| view.set_files(files, cx));
+        }
+    }
+
     /// Lists the Vault's files again, in place of a scan still running. `vault_scan` is set
     /// while it runs.
     pub(super) fn scan_vault(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -97,10 +109,7 @@ impl MemorWindow {
                 {
                     this.vault_scan = None;
                 }
-                this.vault_files = Some(files.clone());
-                if let Some((view, _)) = &this.quick_open {
-                    view.update(cx, |view, cx| view.set_candidates(files, cx));
-                }
+                this.share_vault_files(files, cx);
             })
             .ok();
         })
@@ -468,7 +477,9 @@ fn match_row(
                     .truncate()
                     .text_size(text::UI_SMALL)
                     // The muted color falls below 4.5:1 on the hover and selection backgrounds,
-                    // so the folder brightens with them.
+                    // so the folder brightens with them. The text color is settled when the row
+                    // is laid out, from the hover state GPUI keeps only for an element with an id.
+                    .id("folder")
                     .text_color(if selected {
                         color::text_secondary()
                     } else {
@@ -516,7 +527,7 @@ fn split_marks<'a>(
 }
 
 /// Turns a scanned path (`/` between folders) back into a path under the Vault root.
-fn join_relative(root: &Path, relative: &str) -> PathBuf {
+pub(super) fn join_relative(root: &Path, relative: &str) -> PathBuf {
     relative
         .split('/')
         .fold(root.to_path_buf(), |path, part| path.join(part))

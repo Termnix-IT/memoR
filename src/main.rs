@@ -12,6 +12,7 @@ mod file_ops;
 mod fuzzy;
 mod instance;
 mod markdown;
+mod search;
 mod session;
 mod theme;
 mod ui;
