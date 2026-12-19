@@ -11,6 +11,9 @@
 //! Anything running as the same user could send such a message, or make a window of that
 //! name; such a program could as well start memoR with any file or read the files itself,
 //! so the messages are checked for being well formed, not for who sent them.
+//!
+//! Every memoR with a window also holds a named mutex, [`RUNNING_MUTEX`], by which the
+//! installer tells that memoR is running.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -57,6 +60,34 @@ impl Drop for Inbox {
         windows_impl::close_window(self.window.load(std::sync::atomic::Ordering::Acquire));
     }
 }
+
+/// The mutex every memoR with a window holds until it exits. The installer and the
+/// uninstaller (`AppMutex` in scripts/memor.iss) ask for memoR to be closed while it exists,
+/// rather than replace or remove memor.exe under a running memoR. Unlike the hidden window,
+/// it does not depend on the session folder, so a memoR on any profile counts.
+pub const RUNNING_MUTEX: &str = "memoR.Running";
+
+/// Takes [`RUNNING_MUTEX`] for the rest of the process's life. The handle is never closed:
+/// Windows closes it when the process exits. Failing to take it changes nothing but that
+/// the installer cannot tell memoR is running.
+#[cfg(windows)]
+pub fn mark_running() {
+    let _ = create_mutex(RUNNING_MUTEX);
+}
+
+/// Creates the named mutex, or opens it when it already exists, without owning it.
+#[cfg(windows)]
+fn create_mutex(name: &str) -> windows::core::Result<windows::Win32::Foundation::HANDLE> {
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::core::PCWSTR;
+
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
+}
+
+#[cfg(not(windows))]
+pub fn mark_running() {}
 
 /// Tells `WM_COPYDATA` messages meant for memoR from any others ("memR" and a format
 /// number).
@@ -467,6 +498,31 @@ pub fn hand_over(_: &Path, _: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_memor_can_be_told_by_its_mutex() {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+        use windows::core::PCWSTR;
+
+        // A name of this test's own, so that a memoR running on this PC cannot make it pass.
+        let name = format!("memoR.Test.{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // Opened the way Inno Setup looks for AppMutex.
+        let open =
+            || unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) };
+        assert!(open().is_err(), "no mutex before it is created");
+
+        let created = create_mutex(&name).expect("the mutex is created");
+        let opened = open().expect("the mutex can be found");
+        unsafe { CloseHandle(opened) }.unwrap();
+        unsafe { CloseHandle(created) }.unwrap();
+        assert!(
+            open().is_err(),
+            "the mutex is gone once its handles are closed"
+        );
+    }
 
     #[cfg(windows)]
     #[test]

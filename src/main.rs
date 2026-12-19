@@ -196,6 +196,8 @@ fn main() {
             SessionAccess::Locked | SessionAccess::Unavailable(_) => {}
         }
     }
+    // Only a memoR that goes on to open a window keeps the installer waiting.
+    instance::mark_running();
 
     application()
         .with_assets(assets::Assets)
