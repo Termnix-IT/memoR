@@ -44,8 +44,8 @@ pub(super) fn drag_area(id: &'static str) -> Stateful<Div> {
 /// Keeps the keyboard focus where it is on a press that Windows handles: GPUI would otherwise
 /// move it to the window, away from the text, and typing would go nowhere after the window was
 /// moved or a caption button pressed. The press still goes on to Windows and to a layer that
-/// closes on a click outside it.
-fn keep_focus(_: &gpui::MouseDownEvent, window: &mut Window, _: &mut App) {
+/// closes on a click outside it. The sidebar's edge uses it too, for the same reason.
+pub(super) fn keep_focus(_: &gpui::MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
 }
 

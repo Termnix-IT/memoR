@@ -40,6 +40,10 @@ pub struct SessionFile {
     /// The body text's zoom in percent. `None` in a session written before Phase 9.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<u16>,
+    /// The sidebar's width in logical pixels, shared by both modes. `None` in a session
+    /// written before Phase 12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u16>,
     pub tabs: Vec<TabRecord>,
 }
 
@@ -371,6 +375,7 @@ mod tests {
                 vault_sidebar_open: false,
                 soft_wrap: Some(false),
                 zoom: Some(120),
+                sidebar_width: Some(300),
                 tabs,
             },
             buffers: buffers
@@ -427,6 +432,7 @@ mod tests {
         assert_eq!(loaded.tabs, tabs);
         assert!(loaded.sidebar_open);
         assert_eq!((loaded.soft_wrap, loaded.zoom), (Some(false), Some(120)));
+        assert_eq!(loaded.sidebar_width, Some(300));
         assert_eq!(store.read_buffer("a-1").unwrap(), "無題のメモ\n二行目");
     }
 
@@ -627,8 +633,10 @@ mod tests {
         let encodings: Vec<_> = loaded.tabs.iter().map(|t| t.encoding).collect();
         assert_eq!(encodings, [Encoding::Utf8Bom, Encoding::Utf8]);
         assert!(loaded.tabs.iter().all(|t| !t.encoding_picked && !t.lossy));
-        // Nor did it record wrapping and zoom, so config.toml and 100% decide.
+        // Nor did it record wrapping, zoom and the sidebar's width, so config.toml, 100% and
+        // the default width decide.
         assert_eq!((loaded.soft_wrap, loaded.zoom), (None, None));
+        assert_eq!(loaded.sidebar_width, None);
     }
 
     #[test]

@@ -47,6 +47,18 @@ pub mod color {
     pub fn hover_bg() -> Rgba {
         rgba(0xFFFFFF0F)
     }
+    /// `hover_bg` over `chrome_bg`, opaque: behind a close button laid over the end of a
+    /// hovered tab's name, which it hides.
+    pub fn tab_hover_bg() -> Rgba {
+        rgb(0x242424)
+    }
+    /// `tab_hover_bg` fully transparent: the far end of the fade before that button.
+    pub fn tab_hover_bg_clear() -> Rgba {
+        Rgba {
+            a: 0.,
+            ..tab_hover_bg()
+        }
+    }
     pub fn selected_bg() -> Rgba {
         rgba(0xFFFFFF17)
     }
@@ -92,6 +104,11 @@ pub mod color {
     pub fn field_focus_border() -> Rgba {
         text_muted()
     }
+    /// Outlines the tree row the keys act on while the tree has focus: the same color as
+    /// [`field_focus_border`], as both mark where the keys go.
+    pub fn focus_outline() -> Rgba {
+        text_muted()
+    }
     /// Frames a toggle that is on, such as "Aa" in the search bar, so it reads apart from a
     /// button under the pointer, which only gets [`hover_bg`]. Darker than
     /// [`field_focus_border`], so it does not pass for the field being typed in.
@@ -126,11 +143,34 @@ pub mod size {
     use super::*;
 
     pub const TAB_BAR_HEIGHT: Pixels = px(36.);
+    /// A tab fits its name between these widths while all tabs fit in the bar.
     pub const TAB_MIN_WIDTH: Pixels = px(120.);
     pub const TAB_MAX_WIDTH: Pixels = px(200.);
+    /// How far tabs shrink when they do not fit, before the scroll arrows appear. A tab that
+    /// keeps its close button's place stops that much wider.
+    pub const TAB_SHRUNK_MIN_WIDTH: Pixels = px(100.);
+    /// Padding before a tab's name.
     pub const TAB_PADDING_X: Pixels = px(12.);
+    /// Padding after a tab's close button.
+    pub const TAB_PADDING_RIGHT: Pixels = px(4.);
+    /// Between a tab's name and its close button.
+    pub const TAB_GAP: Pixels = px(8.);
+    /// The close button's square, which also holds the unsaved dot.
+    pub const TAB_CLOSE_BUTTON: Pixels = px(20.);
+    /// The fade before a close button laid over the end of a tab's name.
+    pub const TAB_CLOSE_FADE: Pixels = px(12.);
+    /// Around the new-tab button, which sits after the last tab.
+    pub const NEW_TAB_PADDING_LEFT: Pixels = px(8.);
+    pub const NEW_TAB_PADDING_RIGHT: Pixels = px(4.);
     pub const STATUS_BAR_HEIGHT: Pixels = px(22.);
+    /// The sidebar's width until its edge is dragged, and after a double-click on the edge.
     pub const SIDEBAR_WIDTH: Pixels = px(240.);
+    /// How far the sidebar's edge can be dragged. A window too narrow for the least width
+    /// beside the title row hides the sidebar, and opening it lays it over the text.
+    pub const SIDEBAR_MIN_WIDTH: Pixels = px(160.);
+    pub const SIDEBAR_MAX_WIDTH: Pixels = px(600.);
+    /// The strip that takes the pointer over the sidebar's right border, centered on it.
+    pub const SIDEBAR_RESIZE_HANDLE: Pixels = px(6.);
     pub const ICON_BUTTON: Pixels = px(28.);
     /// The width of a `border_*_1()` line, for layout math around one.
     pub const BORDER: Pixels = px(1.);
@@ -172,6 +212,10 @@ pub mod size {
     pub const TREE_PADDING_X: Pixels = px(10.);
     /// Space between the sidebar header and the first row of the tree.
     pub const TREE_PADDING_TOP: Pixels = px(4.);
+    /// How far the outline of the row the keys act on sits inside the row: off the window's
+    /// edge and the sidebar's border at the sides, and clear of the next row's background.
+    pub const TREE_OUTLINE_INSET_X: Pixels = px(4.);
+    pub const TREE_OUTLINE_INSET_Y: Pixels = px(1.);
     pub const QUICK_OPEN_WIDTH: Pixels = px(560.);
     /// Gap between the top of the window content and the Ctrl+P box: just below the tab
     /// bar, so the box covers the breadcrumb instead of cutting through its text.

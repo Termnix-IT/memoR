@@ -5,10 +5,10 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Edges, Entity, EventEmitter, Focusable as _,
-    HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
-    ParentElement as _, Pixels, Render, Styled as _, Subscription, UnderlineStyle,
-    UniformListScrollHandle, Window, div, point, px, relative, transparent_black,
+    AnyElement, App, AppContext as _, Context, Edges, Entity, EntityInputHandler as _,
+    EventEmitter, Focusable as _, HighlightStyle, Hsla, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Subscription,
+    UnderlineStyle, UniformListScrollHandle, Window, div, point, px, relative, transparent_black,
 };
 use gpui_base::input::{
     Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
@@ -134,25 +134,37 @@ impl Editor {
             }
             state
         });
-        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.refresh_stats(cx);
-                // gpui-base has found the matches again by now, and the current one may differ.
-                this.current_match = current_match(this.input.read(cx));
-                this.refresh_headings(cx);
-                cx.emit(EditorEvent::Changed);
-            }
-        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.refresh_stats(cx);
+                    // gpui-base has found the matches again by now, and the current one may
+                    // differ.
+                    this.current_match = current_match(this.input.read(cx));
+                    this.refresh_headings(cx);
+                    cx.emit(EditorEvent::Changed);
+                }
+                // Text the IME was still converting is typed in as it stands. Once the focus
+                // is somewhere that takes no text (the tree), GPUI tells the IME to finish,
+                // but its answer finds no editor to go to; the text would stay half typed in,
+                // with no `Changed` to mark the tab, and the next conversion would replace it.
+                InputEvent::Blur => {
+                    this.finish_composing(window, cx);
+                }
+                _ => {}
+            },
+        );
         // The file may have changed since the cursor was saved, so keep it inside the text.
         let cursor = text.floor_char_boundary(cursor);
         if cursor > 0 {
             // Scrolling to the caret needs a laid-out frame, so restore it after the first one.
+            // Setting the selection, unlike setting the cursor position, leaves the focus
+            // where it is: in the tree, or in a dialog asking whether to save.
             let input = input.clone();
-            window.on_next_frame(move |window, cx| {
-                input.update(cx, |state, cx| {
-                    let position = state.text().offset_to_position(cursor);
-                    state.set_cursor_position(position, window, cx);
-                });
+            window.on_next_frame(move |_, cx| {
+                input.update(cx, |state, cx| state.set_selected_range(cursor..cursor, cx));
             });
         }
         let saved = Some(input.read(cx).text().clone());
@@ -227,6 +239,24 @@ impl Editor {
     /// text already, but no `Changed` tells of it until it is typed in.
     pub fn is_composing(&self, cx: &App) -> bool {
         self.input.read(cx).is_composing()
+    }
+
+    /// Types in the text the IME is still converting, as it stands. Returns whether there was
+    /// any; its `Changed` comes after the caller returns.
+    pub fn finish_composing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_composing(cx) {
+            return false;
+        }
+        self.input.update(cx, |state, cx| {
+            state.unmark_text(window, cx);
+            // Typing finds the matches again, but this does not.
+            let search = state.search_session();
+            if search.is_active() {
+                let (query, case_insensitive) = (search.query.clone(), search.case_insensitive);
+                state.set_search_query(query, case_insensitive, cx);
+            }
+        });
+        true
     }
 
     /// The caret's line and column, both counted from 1. The column counts characters.

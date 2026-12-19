@@ -31,10 +31,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Rgba,
-    ScrollHandle, SharedString, Size, Styled as _, Subscription, Svg, Task, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, actions, div, point, prelude::FluentBuilder, size, svg,
+    App, AppContext as _, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
+    Pixels, Render, Rgba, ScrollHandle, SharedString, Size, Styled as _, Subscription, Svg, Task,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
+    prelude::FluentBuilder, size, svg,
 };
 
 use crate::config::ConfigStatus;
@@ -50,7 +51,7 @@ use files::file_label;
 use find_bar::FindBar;
 use go_to_line::LineBox;
 use quick_open::QuickOpen;
-use sidebar::Sidebar;
+use sidebar::{Sidebar, SidebarResize};
 use status_bar::{Notice, StatusBar, StatusButton, StatusItem, group_digits};
 use tab_bar::{Breadcrumb, TabBar, TabDrop, TabItem};
 use title_bar::CaptionButtons;
@@ -68,6 +69,7 @@ actions!(
     memor,
     [
         ToggleSidebar,
+        FocusTree,
         NewTab,
         CloseTab,
         NextTab,
@@ -100,6 +102,7 @@ pub fn init(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleSidebar, context),
+        KeyBinding::new("ctrl-shift-e", FocusTree, context),
         KeyBinding::new("ctrl-t", NewTab, context),
         KeyBinding::new("ctrl-n", NewTab, context),
         KeyBinding::new("ctrl-w", CloseTab, context),
@@ -340,7 +343,21 @@ impl Tab {
 
 pub struct MemorWindow {
     focus_handle: FocusHandle,
+    /// Held by the part of the sidebar under its header, so the keys reach the tree.
+    tree_focus: FocusHandle,
+    /// The user wants the sidebar: what `Ctrl+B` turns on and off, and what the session keeps.
+    /// A window too narrow for it beside the text hides it meanwhile.
     sidebar_open: bool,
+    /// In a window too narrow for the sidebar beside the text, the sidebar is open over the
+    /// text (see `sidebar::overlay_width`). Implies `sidebar_open`; dropped once the window
+    /// is wide enough, where the sidebar goes beside the text again.
+    sidebar_overlay: bool,
+    /// The width chosen by dragging the sidebar's edge. A narrow window shows the sidebar
+    /// narrower, without changing this.
+    sidebar_width: Pixels,
+    /// How far right of the sidebar's border its edge was pressed (see
+    /// `sidebar::resize_handle`).
+    sidebar_grab: Rc<Cell<Pixels>>,
     /// The sidebar state saved for the other mode, written back unchanged.
     other_sidebar_open: bool,
     /// Vault mode's root folder; `None` in Notepad mode.
@@ -417,6 +434,9 @@ pub struct MemorWindow {
     window_title: String,
     /// Window size at the last render, to keep the active tab in view after a resize.
     viewport: Size<Pixels>,
+    /// Which tabs kept the close button's place at the last render, so shrink less (see
+    /// `tab_bar::tab_min_width`): a tab that starts or stops doing so moves those after it.
+    tab_floors: Vec<bool>,
     /// How the tabs overflowed at the last render, which decides the scroll arrows.
     tab_overflow: tab_bar::Overflow,
     /// Where the tab being dragged would land, while one is dragged over the tab bar.
@@ -506,8 +526,12 @@ impl MemorWindow {
 
         let mut this = Self {
             focus_handle: cx.focus_handle(),
+            tree_focus: cx.focus_handle(),
             // Vault mode shows the tree by default; Notepad mode starts with just the text.
             sidebar_open: vault_root.is_some(),
+            sidebar_overlay: false,
+            sidebar_width: dims::SIDEBAR_WIDTH,
+            sidebar_grab: Rc::default(),
             other_sidebar_open: vault_root.is_none(),
             vault_root,
             tree: None,
@@ -549,6 +573,7 @@ impl MemorWindow {
             closed: false,
             window_title: String::new(),
             viewport: Size::default(),
+            tab_floors: Vec::new(),
             tab_overflow: tab_bar::Overflow::default(),
             tab_drop: None,
             next_tab_serial: 0,
@@ -618,19 +643,81 @@ impl MemorWindow {
 
     // ---- sidebar ------------------------------------------------------------------------
 
-    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_sidebar_open(!self.sidebar_open, cx);
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_sidebar_open(!self.sidebar_shown(window), window, cx);
     }
 
-    fn set_sidebar_open(&mut self, open: bool, cx: &mut Context<Self>) {
+    /// Whether the sidebar is on screen, beside the text or over it.
+    fn sidebar_shown(&self, window: &Window) -> bool {
+        let docked = sidebar::docked_width(self.sidebar_width, window.viewport_size().width);
+        self.sidebar_open && (docked.is_some() || self.sidebar_overlay)
+    }
+
+    fn set_sidebar_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys pressed in a closed sidebar would go nowhere.
+        if !open && self.tree_focus.is_focused(window) {
+            self.focus_active(window, cx);
+        }
         // Files may have changed while it was closed; there is no file watching in v0.1.
-        self.tree_stale |= open && !self.sidebar_open;
+        self.tree_stale |= open && !self.sidebar_shown(window);
         self.sidebar_open = open;
+        // Over the text if the window is too narrow for it beside the text; `render` drops
+        // this otherwise.
+        self.sidebar_overlay = open;
         self.sync_tree(cx);
         // The tab bar's width changes with the sidebar.
         self.tab_scroll.scroll_to_item(self.active);
         self.schedule_session_save(cx);
         cx.notify();
+    }
+
+    /// Closes the sidebar laid over the text, if it is, leaving `sidebar_open` alone: it goes
+    /// once it has served, so the text shows again, and comes back beside the text when the
+    /// window is wide enough. The keys go back to the text.
+    fn close_sidebar_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sidebar_overlay || !self.sidebar_shown(window) {
+            return;
+        }
+        if self.tree_focus.is_focused(window) {
+            self.focus_active(window, cx);
+        }
+        self.sidebar_overlay = false;
+        cx.notify();
+    }
+
+    fn set_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        if width == self.sidebar_width {
+            return;
+        }
+        self.sidebar_width = width;
+        // The tab bar's width changes with the sidebar.
+        self.tab_scroll.scroll_to_item(self.active);
+        self.schedule_session_save(cx);
+        cx.notify();
+    }
+
+    /// Follows the pointer while the sidebar's edge is dragged.
+    fn drag_sidebar_edge(
+        &mut self,
+        event: &DragMoveEvent<SidebarResize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resize_sidebar_to(event.event.position.x, window, cx);
+    }
+
+    /// Puts the sidebar's border where the pointer at `pointer_x` drags it.
+    fn resize_sidebar_to(
+        &mut self,
+        pointer_x: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let x = pointer_x - self.sidebar_grab.get();
+        let window_width = window.viewport_size().width;
+        if let Some(width) = sidebar::width_after_drag(self.sidebar_width, x, window_width) {
+            self.set_sidebar_width(width, cx);
+        }
     }
 
     /// The scrim of the dialog or box open over the window, if it has one, for the title bar
@@ -668,12 +755,32 @@ impl Render for MemorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_window_title(window);
         let scrim = self.title_bar_scrim(window);
-        // Resizing the window, or the scroll arrows appearing, narrows the tab strip and can
-        // push the active tab out of view.
         let viewport = window.viewport_size();
-        let overflow = tab_bar::Overflow::read(&self.tab_scroll, self.tab_overflow.arrows);
-        if viewport != self.viewport || overflow.arrows != self.tab_overflow.arrows {
+        let docked_width = sidebar::docked_width(self.sidebar_width, viewport.width);
+        if docked_width.is_some() || !self.sidebar_open {
+            self.sidebar_overlay = false;
+        } else if self.tree_focus.is_focused(window) {
+            // Narrowing the window while the keys are in the tree keeps it on screen.
+            self.sidebar_overlay = true;
+        }
+        let sidebar_shown = self.sidebar_open && (docked_width.is_some() || self.sidebar_overlay);
+        // The tab bar holds the sidebar toggle while the sidebar is not beside the text; the
+        // sidebar over the text covers it with its own, so the tabs stay put.
+        let tab_bar_toggle = !sidebar_shown || docked_width.is_none();
+        // Resizing the window, the scroll arrows appearing, or an earlier tab growing or
+        // shrinking, moves the tabs and can push the active tab out of view.
+        let floors: Vec<bool> = (self.tabs.iter().enumerate())
+            .map(|(index, tab)| index == self.active || tab.dirty)
+            .collect();
+        let arrows_width = tab_bar::arrows_width(window, tab_bar_toggle);
+        let overflow =
+            tab_bar::Overflow::read(&self.tab_scroll, self.tab_overflow.arrows, arrows_width);
+        if viewport != self.viewport
+            || overflow.arrows != self.tab_overflow.arrows
+            || floors != self.tab_floors
+        {
             self.viewport = viewport;
+            self.tab_floors = floors;
             self.tab_scroll.scroll_to_item(self.active);
         }
         self.tab_overflow = overflow;
@@ -686,15 +793,16 @@ impl Render for MemorWindow {
         // wait for the next input.
         let scroll = self.tab_scroll.clone();
         let this = cx.weak_entity();
-        window.on_next_frame(move |_, cx| {
-            if tab_bar::Overflow::read(&scroll, overflow.arrows) != overflow {
+        window.on_next_frame(move |window, cx| {
+            let arrows_width = tab_bar::arrows_width(window, tab_bar_toggle);
+            if tab_bar::Overflow::read(&scroll, overflow.arrows, arrows_width) != overflow {
                 this.update(cx, |_, cx| cx.notify()).ok();
             }
         });
-        let tree = self.sidebar_open.then(|| {
+        let tree = sidebar_shown.then(|| {
             let title =
                 (self.tree.as_ref()).map(|tree| SharedString::from(file_label(tree.root())));
-            (title, self.tree_element(cx))
+            (title, self.tree_element(window, cx))
         });
         self.follow_active_tab(window, cx);
         self.reveal_selected_match(window);
@@ -780,12 +888,17 @@ impl Render for MemorWindow {
         // which a click on bare chrome does not guarantee.
         let toggle_sidebar = {
             let this = this.clone();
-            move |_: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.set_sidebar_open(!this.sidebar_open, cx));
+            move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    this.set_sidebar_open(!this.sidebar_shown(window), window, cx);
+                });
             }
         };
+        // The sidebar over the text dims the rest of the window, as the Ctrl+P box does.
+        let overlay = sidebar_shown && docked_width.is_none();
+        let tab_bar_scrim = scrim.or(overlay.then(color::quick_open_scrim));
         let tab_bar = TabBar::new(items, self.active, self.tab_scroll.clone())
-            .dimmed(scrim)
+            .dimmed(tab_bar_scrim)
             .overflow(self.tab_overflow)
             .drop_target(self.tab_drop)
             .on_drag_over({
@@ -823,7 +936,7 @@ impl Render for MemorWindow {
                     this.update(cx, |this, cx| this.new_tab(&NewTab, window, cx));
                 }
             })
-            .when(!self.sidebar_open, |bar| {
+            .when(tab_bar_toggle, |bar| {
                 bar.on_toggle_sidebar(toggle_sidebar.clone())
             });
         let vault = self.vault_root.is_some();
@@ -834,8 +947,68 @@ impl Render for MemorWindow {
             }
             .vault(vault)
             .dimmed(scrim)
+            .width(
+                docked_width
+                    .unwrap_or_else(|| sidebar::overlay_width(self.sidebar_width, viewport.width)),
+            )
+            .focus(self.tree_focus.clone(), cx.listener(Self::on_tree_key_down))
             .on_toggle(toggle_sidebar.clone())
         });
+        let (docked_sidebar, overlay_sidebar) = match docked_width {
+            Some(_) => (sidebar, None),
+            // Over the text, from the window's top-left corner as beside it, on a layer that
+            // dims the rest of the window as the Ctrl+P box does, so the sidebar reads as laid
+            // over the text and the tabs it cuts as out of use. A press outside closes it, as
+            // it has served.
+            None => (
+                None,
+                sidebar.map(|sidebar| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.close_sidebar_overlay(window, cx);
+                            }),
+                        )
+                        .child(title_bar::scrim_below(color::quick_open_scrim()))
+                        .child(title_bar::over_layer())
+                        // Over the layer's title bar too, which would otherwise make all of
+                        // the sidebar's header move the window, toggle included.
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .h_full()
+                                .occlude()
+                                .child(sidebar),
+                        )
+                }),
+            ),
+        };
+        // Not during a drag, so a file let go over the edge still lands; the drag of the
+        // edge itself goes on without it. The sidebar over the text keeps its width.
+        let resize_handle = docked_width
+            .filter(|_| sidebar_shown && !cx.has_active_drag())
+            .map(|docked_width| {
+                let this = this.clone();
+                let resize = this.clone();
+                sidebar::resize_handle(
+                    docked_width,
+                    self.sidebar_grab.clone(),
+                    move |x, window, cx| {
+                        resize.update(cx, |this, cx| this.resize_sidebar_to(x, window, cx));
+                    },
+                    move |_, cx| {
+                        this.update(cx, |this, cx| {
+                            this.set_sidebar_width(dims::SIDEBAR_WIDTH, cx)
+                        });
+                    },
+                )
+            });
         // Vault mode shows where the active file sits, or its full path when it is outside
         // the Vault. An untitled tab has no path, so the row stays empty rather than jumping.
         let breadcrumb = self.vault_root.as_ref().map(|root| {
@@ -855,6 +1028,7 @@ impl Render for MemorWindow {
         root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::focus_tree))
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::close_active_tab))
             .on_action(cx.listener(Self::next_tab))
@@ -876,6 +1050,7 @@ impl Render for MemorWindow {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx);
             }))
+            .on_drag_move(cx.listener(Self::drag_sidebar_edge))
             .relative()
             .size_full()
             .flex()
@@ -884,7 +1059,7 @@ impl Render for MemorWindow {
             .font(theme.font.clone())
             .text_size(text::UI)
             .child(wheel_zoom)
-            .children(sidebar)
+            .children(docked_sidebar)
             .child(
                 div()
                     .flex_1()
@@ -914,6 +1089,8 @@ impl Render for MemorWindow {
                     )
                     .child(StatusBar::new(notice, status)),
             )
+            .children(resize_handle)
+            .children(overlay_sidebar)
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
             .children(self.go_to_line.as_ref().map(|(view, _)| view.clone()))
             .children(self.encoding_menu.as_ref().map(|(view, _)| view.clone()))

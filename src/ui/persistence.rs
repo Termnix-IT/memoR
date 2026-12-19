@@ -64,6 +64,8 @@ impl MemorWindow {
                 },
                 soft_wrap: self.soft_wrap_chosen.then_some(self.soft_wrap),
                 zoom: Some(Theme::global(cx).zoom),
+                // Whole pixels within the drag's bounds, so the cast loses nothing.
+                sidebar_width: Some(f32::from(self.sidebar_width).round() as u16),
                 tabs,
             },
             buffers,
@@ -135,6 +137,12 @@ impl MemorWindow {
                 self.after_check.push(AfterCheck::CloseWindow);
             }
             return;
+        }
+        // Text the IME is still converting goes into the session, or the question to save.
+        // Not while the check runs: the text keeps the keyboard then, and the IME, which
+        // memoR cannot stop, would type the conversion again after the committed text.
+        for index in 0..self.tabs.len() {
+            self.finish_composing(index, window, cx);
         }
         if self.store.is_some() {
             self.closing = true;

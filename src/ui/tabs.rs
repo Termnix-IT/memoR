@@ -97,6 +97,9 @@ impl MemorWindow {
         if let Some(zoom) = file.zoom {
             Theme::global_mut(cx).zoom = crate::theme::zoom::clamp(zoom);
         }
+        if let Some(width) = file.sidebar_width {
+            self.sidebar_width = super::sidebar::restored_width(width);
+        }
         let active = file.active.min(file.tabs.len().saturating_sub(1));
         let mut active_body = active_body;
         let mut dropped = Vec::new();
@@ -241,6 +244,11 @@ impl MemorWindow {
     }
 
     pub(super) fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        // A confirmation dialog keeps the keys until it is answered, when GPUI hands them
+        // back. A file that finishes loading meanwhile must not take them from it.
+        if window.has_active_prompt() {
+            return;
+        }
         match self.tabs.get(self.active).and_then(Tab::editor).cloned() {
             Some(editor) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
             // Keep key bindings working while the tab loads.
@@ -347,6 +355,11 @@ impl MemorWindow {
             }
             BootBody::File(Err(error)) => {
                 // A clean file tab whose file is gone: nothing unsaved is lost by closing it.
+                // Selecting the next tab focuses its text; give the focus back if the user had
+                // put it somewhere, such as in the tree, while the file was being read.
+                let focused = window
+                    .focused(cx)
+                    .filter(|focused| *focused != self.focus_handle);
                 let tab = self.tabs.remove(index);
                 self.show_open_error(tab.path.as_deref().unwrap_or(Path::new("")), &error, cx);
                 if self.tabs.is_empty() {
@@ -356,10 +369,17 @@ impl MemorWindow {
                 } else {
                     self.after_tab_removed(index, window, cx);
                 }
+                if let Some(focused) = focused {
+                    focused.focus(window, cx);
+                }
                 return;
             }
         }
-        if index == self.active {
+        // The window held the keys while the tab loaded; leave them where the user has put
+        // them since, such as in the tree.
+        if index == self.active
+            && (self.focus_handle.is_focused(window) || window.focused(cx).is_none())
+        {
             self.focus_active(window, cx);
         }
         if std::mem::take(&mut self.tabs[index].close_requested) {
@@ -454,6 +474,7 @@ impl MemorWindow {
             }
             return;
         }
+        self.finish_composing(index, window, cx);
         let tab = &mut self.tabs[index];
         let loaded = !matches!(tab.body, Body::Unloaded { .. } | Body::Loading { .. });
         // An untitled tab's text may turn out not to be empty once loaded, which makes it
@@ -551,6 +572,18 @@ impl MemorWindow {
             return;
         }
         self.after_tab_removed(index, window, cx);
+    }
+
+    /// Types in what the IME is still converting in the tab, so that closing it does not
+    /// drop that text unasked. `dirty` is brought up to date at once: the edit's `Changed`
+    /// comes only after the caller has decided.
+    pub(super) fn finish_composing(&mut self, index: usize, window: &mut Window, cx: &mut App) {
+        let Some(editor) = self.tabs.get(index).and_then(Tab::editor).cloned() else {
+            return;
+        };
+        if editor.update(cx, |editor, cx| editor.finish_composing(window, cx)) {
+            self.tabs[index].dirty = editor.read(cx).differs_from_saved(cx);
+        }
     }
 
     /// Selects the tab that took the removed one's place (or the new last tab).

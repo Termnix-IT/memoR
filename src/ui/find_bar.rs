@@ -649,11 +649,12 @@ mod tests {
     }
 
     /// The first row holds five buttons beside the search field. In the narrowest editor,
-    /// a minimum-width window with the sidebar open, the field must still fit its typed text.
+    /// beside a sidebar that a narrow window has narrowed as far as it goes, the field must
+    /// still fit its typed text.
     #[test]
     fn search_field_fits_the_narrowest_editor() {
         let border = px(1.);
-        let editor = size::WINDOW_MIN_WIDTH - size::SIDEBAR_WIDTH - border;
+        let editor = super::super::tab_bar::title_row_min_width();
         let bar = editor - size::FIND_BAR_MARGIN * 2.;
         let row = bar - border * 2. - size::FIND_BAR_PADDING * 2.;
         let field = row
