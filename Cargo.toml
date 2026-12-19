@@ -26,14 +26,17 @@ encoding_rs = "0.8"
 async-channel = "2"
 
 [target.'cfg(windows)'.dependencies]
-# Already in the tree through gpui; used directly to keep the native title bar dark, and
-# to hand files from memoR started again to the running one (src/instance.rs).
+# Already in the tree through gpui; used directly to keep the window frame dark, to open the
+# window menu over memoR's own title bar and find its top resize band, and to hand files from
+# memoR started again to the running one (src/instance.rs).
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

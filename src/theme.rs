@@ -1,6 +1,8 @@
 //! Colors, fonts and sizes. UI code takes every visual value from here (see DESIGN.md §3).
 
-use gpui::{App, Font, FontFallbacks, FontWeight, Global, Pixels, Rgba, font, px, rgb, rgba};
+use gpui::{
+    App, Font, FontFallbacks, FontWeight, Global, Pixels, Rgba, SharedString, font, px, rgb, rgba,
+};
 
 /// Palette. `CHROME_BG` is the sidebar / tab bar, `SURFACE_BG` the editor and the active tab.
 pub mod color {
@@ -101,6 +103,22 @@ pub mod color {
     pub fn menu_border() -> Rgba {
         find_bar_border()
     }
+    /// Windows 11's close button: red under the pointer, a shade darker while pressed, with
+    /// a white glyph on both.
+    pub fn caption_close_hover() -> Rgba {
+        rgb(0xC42B1C)
+    }
+    pub fn caption_close_pressed() -> Rgba {
+        rgba(0xC42B1CE6)
+    }
+    pub fn caption_close_glyph() -> Rgba {
+        rgb(0xFFFFFF)
+    }
+    /// The minimize and maximize buttons while pressed: fainter than [`hover_bg`], as in
+    /// Windows 11.
+    pub fn caption_pressed_bg() -> Rgba {
+        rgba(0xFFFFFF0A)
+    }
 }
 
 /// Fixed layout sizes in logical pixels.
@@ -135,9 +153,6 @@ pub mod size {
     pub const WINDOW_HEIGHT: Pixels = px(680.);
     pub const WINDOW_MIN_WIDTH: Pixels = px(480.);
     pub const WINDOW_MIN_HEIGHT: Pixels = px(320.);
-    /// Room kept above the window's content for the standard Windows title bar, which is about
-    /// 31px tall at every display scale and is not part of the bounds GPUI places.
-    pub const WINDOW_TITLEBAR_ALLOWANCE: Pixels = px(32.);
     /// The smallest gap left between the first window and the edges of the screen's work area.
     pub const WINDOW_SCREEN_MARGIN: Pixels = px(8.);
     pub const DIALOG_WIDTH: Pixels = px(360.);
@@ -199,6 +214,13 @@ pub mod size {
     pub const SEGMENT_INSET: Pixels = px(2.);
     /// The gap between the status bar item and the list above it.
     pub const MENU_OFFSET: Pixels = px(4.);
+    /// Windows 11's caption buttons (minimize, maximize, close) are this wide.
+    pub const CAPTION_BUTTON_WIDTH: Pixels = px(46.);
+    /// The caption buttons' glyphs, at the size Windows 11 draws them.
+    pub const CAPTION_GLYPH: Pixels = px(10.);
+    /// The least empty room kept after the new-tab button, so the window can be moved by
+    /// the title bar however many tabs are open.
+    pub const TITLE_BAR_DRAG_MIN_WIDTH: Pixels = px(48.);
     /// The space between the check mark's column and the encoding name.
     pub const MENU_CHECK_GAP: Pixels = px(8.);
 }
@@ -213,6 +235,10 @@ pub mod text {
     /// Markdown heading text in the editor; same size and color as the body, only heavier.
     pub const HEADING_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 }
+
+/// The fonts with the caption buttons' glyphs, best first: the one Windows 11 draws its own
+/// caption buttons with, then the same glyphs at the same code points, as Windows 10 has them.
+pub const CAPTION_FONT_FAMILIES: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
 
 /// Preferred body fonts, best first.
 pub const DEFAULT_FONT_FAMILIES: [&str; 3] = ["BIZ UDPGothic", "Noto Sans JP", "Yu Gothic UI"];
@@ -231,6 +257,8 @@ pub struct Theme {
     /// The body text's zoom in percent, between [`zoom::MIN`] and [`zoom::MAX`]. The column
     /// widens with it, so a line holds as many characters at any zoom.
     pub zoom: u16,
+    /// The caption buttons' glyph font: the first of [`CAPTION_FONT_FAMILIES`] installed.
+    pub caption_font: SharedString,
 }
 
 impl Global for Theme {}
@@ -316,12 +344,25 @@ pub fn init(cx: &mut App, families: &[String], font_size: f32, line_height: f32,
         body.fallbacks = Some(FontFallbacks::from_fonts(available[1..].to_vec()));
     }
 
+    // Looked up like the body font, so one installed only for the user counts too. Windows 10
+    // and later have the second; were both missing, the glyphs would not show at all.
+    let caption_font = CAPTION_FONT_FAMILIES
+        .iter()
+        .find_map(|family| {
+            installed
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(family))
+                .cloned()
+        })
+        .unwrap_or_else(|| CAPTION_FONT_FAMILIES[1].to_string());
+
     cx.set_global(Theme {
         font: body,
         font_size: px(font_size),
         line_height,
         editor_max_width: px(max_width),
         zoom: zoom::DEFAULT,
+        caption_font: caption_font.into(),
     });
 }
 

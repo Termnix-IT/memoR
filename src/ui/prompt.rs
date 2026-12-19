@@ -14,6 +14,7 @@ use gpui::{
     Styled as _, Window, div,
 };
 
+use super::title_bar;
 use crate::theme::{Theme, color, size, text};
 
 pub fn init(cx: &mut App) {
@@ -102,7 +103,7 @@ impl Focusable for Dialog {
 }
 
 impl Render for Dialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let buttons = self.labels.iter().enumerate().map(|(index, label)| {
             div()
                 .id(index)
@@ -158,8 +159,9 @@ impl Render for Dialog {
             )
             .child(div().mt_3().flex().justify_end().gap_2().children(buttons));
 
-        // The backdrop takes every click, so nothing behind the dialog can be used
-        // until it is answered.
+        // The backdrop takes every click, so nothing behind the dialog can be used until it
+        // is answered; only the title bar's empty room and caption buttons stay live, so the
+        // scrim leaves the title bar and the window dims only the tabs and buttons there.
         div()
             .id("dialog-backdrop")
             .track_focus(&self.focus)
@@ -169,10 +171,13 @@ impl Render for Dialog {
             .flex()
             .items_center()
             .justify_center()
-            .bg(color::scrim())
             // The dialog is its own root, so it does not inherit the window's font.
             .font(Theme::global(cx).font.clone())
             .text_size(text::UI)
+            .child(title_bar::scrim_below(color::scrim()))
             .child(card)
+            .child(title_bar::over_layer())
+            // The dialog is drawn over the window's own band, so it needs one too.
+            .children(title_bar::top_resize_band(window))
     }
 }

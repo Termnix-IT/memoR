@@ -1,6 +1,6 @@
 //! Windows-specific window tweaks.
 
-use gpui::{App, AppContext as _, Window};
+use gpui::{App, AppContext as _, Pixels, Point, Window};
 
 #[cfg(windows)]
 fn hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
@@ -64,10 +64,10 @@ pub fn bring_to_front(window: &Window, cx: &mut App) {
 #[cfg(not(windows))]
 pub fn bring_to_front(_: &Window, _: &mut App) {}
 
-/// Keeps the native title bar dark even when Windows itself uses the light theme,
-/// so the title bar does not glare above the dark UI.
+/// Keeps the frame Windows draws around the window (its thin border on Windows 11) dark even
+/// when Windows itself uses the light theme, so the edge does not glare around the dark UI.
 #[cfg(windows)]
-pub fn force_dark_titlebar(window: &Window) {
+pub fn force_dark_frame(window: &Window) {
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::core::BOOL;
 
@@ -87,4 +87,103 @@ pub fn force_dark_titlebar(window: &Window) {
 }
 
 #[cfg(not(windows))]
-pub fn force_dark_titlebar(_: &Window) {}
+pub fn force_dark_frame(_: &Window) {}
+
+/// Opens the window menu (restore, move, size, minimize, maximize, close) at `position` in
+/// the window, as a right-click on the standard title bar does. Windows opens it by itself only
+/// over its own title bar, and GPUI's `show_window_menu` does nothing on Windows.
+#[cfg(windows)]
+pub fn show_window_menu(window: &Window, position: Point<Pixels>, cx: &mut App) {
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnableMenuItem, GetSystemMenu, IsZoomed, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_ENABLED,
+        MF_GRAYED, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE,
+        SetMenuDefaultItem, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_SYSCOMMAND,
+    };
+
+    let handle = window.window_handle();
+    let scale = window.scale_factor();
+    let x = (f32::from(position.x) * scale).round() as i32;
+    let y = (f32::from(position.y) * scale).round() as i32;
+    // The menu runs its own message loop, in which GPUI updates the app; that must not happen
+    // while the caller is updating it, so open it from a task.
+    cx.spawn(async move |cx| {
+        let Ok(Some(raw)) = cx.update_window(handle, |_, window, _| {
+            hwnd(window).map(|hwnd| hwnd.0 as isize)
+        }) else {
+            return;
+        };
+        let hwnd = HWND(raw as *mut core::ffi::c_void);
+        // SAFETY: `hwnd` is this app's window, open as of the lookup above, and the menu is
+        // its own window menu.
+        unsafe {
+            let mut point = POINT { x, y };
+            if !ClientToScreen(hwnd, &mut point).as_bool() {
+                return;
+            }
+            let menu = GetSystemMenu(hwnd, false);
+            if menu.is_invalid() {
+                return;
+            }
+            // Windows updates these only for the menu it opens itself.
+            let maximized = IsZoomed(hwnd).as_bool();
+            let state = |enabled: bool| -> MENU_ITEM_FLAGS {
+                MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED }
+            };
+            let _ = EnableMenuItem(menu, SC_RESTORE, state(maximized));
+            let _ = EnableMenuItem(menu, SC_MOVE, state(!maximized));
+            let _ = EnableMenuItem(menu, SC_SIZE, state(!maximized));
+            let _ = EnableMenuItem(menu, SC_MINIMIZE, state(true));
+            let _ = EnableMenuItem(menu, SC_MAXIMIZE, state(!maximized));
+            let _ = SetMenuDefaultItem(menu, SC_CLOSE, 0);
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                None,
+                hwnd,
+                None,
+            );
+            if command.0 != 0 {
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    WM_SYSCOMMAND,
+                    WPARAM(command.0 as usize),
+                    LPARAM(0),
+                );
+            }
+        }
+    })
+    .detach();
+}
+
+#[cfg(not(windows))]
+pub fn show_window_menu(_: &Window, _: Point<Pixels>, _: &mut App) {}
+
+/// How far down from the window's top edge Windows resizes the window instead of passing the
+/// press on, as GPUI sets it (the resize frame's thickness, for the window's DPI, with the row
+/// at that thickness); `None` while the window is maximized or full screen, when it has no
+/// such band.
+#[cfg(windows)]
+pub fn top_resize_band(window: &Window) -> Option<Pixels> {
+    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+    use windows::Win32::UI::WindowsAndMessaging::{SM_CXPADDEDBORDER, SM_CXSIZEFRAME};
+
+    if window.is_maximized() || window.is_fullscreen() {
+        return None;
+    }
+    let scale = window.scale_factor();
+    let dpi = (scale * 96.).round() as u32;
+    // SAFETY: plain queries of system metrics.
+    let thickness = unsafe {
+        GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    };
+    Some(gpui::px((thickness + 1) as f32 / scale))
+}
+
+#[cfg(not(windows))]
+pub fn top_resize_band(_: &Window) -> Option<Pixels> {
+    None
+}

@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::files::path_key;
+use super::title_bar;
 use super::{MemorWindow, Notice, file_label, icon};
 use crate::assets::icon::CHECK;
 use crate::document::{self, Decoded, Encoding};
@@ -506,6 +507,7 @@ impl Render for EncodingMenu {
                             .children(rows),
                     ),
             )
+            .child(title_bar::over_layer())
     }
 }
 

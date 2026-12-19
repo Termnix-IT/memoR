@@ -3,12 +3,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    AnyElement, App, IntoElement, ParentElement as _, RenderOnce, Rgba, SharedString, Styled as _,
     Window, div, prelude::FluentBuilder,
 };
 
 use super::icon;
 use super::tab_bar::{ClickHandler, icon_button, sidebar_toggle_icon};
+use super::title_bar::{self, drag_area};
 use crate::assets::icon::VAULT;
 use crate::theme::{color, size, text};
 
@@ -22,6 +23,8 @@ pub struct Sidebar {
     on_toggle: Option<ClickHandler>,
     /// The tree shows the Vault, so the header marks its name as the Vault's.
     vault: bool,
+    /// The scrim of the dialog or box open over the window, which dims the toggle.
+    dim: Option<Rgba>,
 }
 
 impl Sidebar {
@@ -35,7 +38,14 @@ impl Sidebar {
             body: None,
             on_toggle: None,
             vault: false,
+            dim: None,
         }
+    }
+
+    /// Dims the toggle under `scrim` while a dialog or box is open (see [`title_bar::dim`]).
+    pub fn dimmed(mut self, scrim: Option<Rgba>) -> Self {
+        self.dim = scrim;
+        self
     }
 
     pub fn vault(mut self, vault: bool) -> Self {
@@ -58,7 +68,8 @@ impl Sidebar {
 }
 
 impl RenderOnce for Sidebar {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let rest = title_bar::under_scrim(title_bar::icon_color(window), self.dim);
         div()
             .flex_none()
             .w(size::SIDEBAR_WIDTH)
@@ -82,17 +93,19 @@ impl RenderOnce for Sidebar {
                         header.child(icon_button(
                             "toggle-sidebar",
                             sidebar_toggle_icon(),
+                            rest,
                             "サイドバーを閉じる（Ctrl+B）",
                             on_toggle,
                         ))
                     })
                     .child(
                         // The name, with the Vault mark, set apart from the toggle so the
-                        // mark does not read as a second button.
-                        div()
+                        // mark does not read as a second button. The header is part of the
+                        // title bar, so the name's room moves the window.
+                        drag_area("sidebar-drag")
                             .flex_1()
                             .min_w_0()
-                            .ml_2()
+                            .pl_2()
                             .flex()
                             .items_center()
                             .gap(size::TREE_ICON_GAP)

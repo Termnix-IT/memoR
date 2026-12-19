@@ -18,6 +18,7 @@ pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;
 mod tabs;
+mod title_bar;
 mod tooltip;
 mod tree;
 
@@ -31,7 +32,7 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Rgba,
     ScrollHandle, SharedString, Size, Styled as _, Subscription, Svg, Task, TitlebarOptions,
     Window, WindowBounds, WindowOptions, actions, div, point, prelude::FluentBuilder, size, svg,
 };
@@ -52,6 +53,7 @@ use quick_open::QuickOpen;
 use sidebar::Sidebar;
 use status_bar::{Notice, StatusBar, StatusButton, StatusItem, group_digits};
 use tab_bar::{Breadcrumb, TabBar, TabDrop, TabItem};
+use title_bar::CaptionButtons;
 use tree::Tree;
 
 const KEY_CONTEXT: &str = "MemorWindow";
@@ -126,15 +128,14 @@ pub fn init(cx: &mut App) {
 }
 
 /// Where the window first opens: the default size, shrunk when the screen's work area is too
-/// small to show it whole, and centered in that area. GPUI places the window's content and Windows
-/// adds the title bar above it, so room for the title bar is kept as well; without it, a 1080p
-/// screen at 150% scale would push the title bar above the top of the screen, where it cannot be
-/// dragged, and hide the status bar behind the taskbar.
+/// small to show it whole, and centered in that area. The window draws its own title bar, so
+/// the bounds GPUI places are the whole window. Without shrinking, a 1080p screen at 150%
+/// scale would push the tab bar, which is the title bar, above the top of the screen, where
+/// the window cannot be dragged, and hide the status bar behind the taskbar.
 fn initial_window_bounds(work_area: Bounds<Pixels>) -> Bounds<Pixels> {
-    let titlebar = dims::WINDOW_TITLEBAR_ALLOWANCE;
     let margin = dims::WINDOW_SCREEN_MARGIN;
     let room_width = work_area.size.width - margin * 2.;
-    let room_height = work_area.size.height - titlebar - margin * 2.;
+    let room_height = work_area.size.height - margin * 2.;
     let window_size = size(
         dims::WINDOW_WIDTH
             .min(room_width)
@@ -143,11 +144,10 @@ fn initial_window_bounds(work_area: Bounds<Pixels>) -> Bounds<Pixels> {
             .min(room_height)
             .max(dims::WINDOW_MIN_HEIGHT),
     );
-    // Center the title bar and the content together, so the content sits half a bar lower.
     let center = work_area.center();
     let origin = point(
         center.x - window_size.width * 0.5,
-        center.y + titlebar * 0.5 - window_size.height * 0.5,
+        center.y - window_size.height * 0.5,
     );
     Bounds::new(origin, window_size)
 }
@@ -160,15 +160,18 @@ pub fn open_main_window(boot: Boot, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(dims::WINDOW_MIN_WIDTH, dims::WINDOW_MIN_HEIGHT)),
+        // The tab bar is the title bar (see `title_bar`). The title stays for the taskbar and
+        // Alt+Tab.
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
+            appears_transparent: true,
             ..Default::default()
         }),
         app_id: Some(APP_NAME.into()),
         ..Default::default()
     };
     let opening = cx.open_window(options, |window, cx| {
-        platform::force_dark_titlebar(window);
+        platform::force_dark_frame(window);
         cx.new(|cx| MemorWindow::new(boot, window, cx))
     });
     // Without a window there is nothing to close, so quit instead of lingering invisibly.
@@ -428,10 +431,8 @@ pub struct MemorWindow {
 impl MemorWindow {
     fn new(boot: Boot, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            // GPUI repaints the title bar to follow the system theme; keep it dark.
-            cx.observe_window_appearance(window, |_, window, _| {
-                platform::force_dark_titlebar(window)
-            }),
+            // GPUI repaints the frame to follow the system theme; keep it dark.
+            cx.observe_window_appearance(window, |_, window, _| platform::force_dark_frame(window)),
             // Other programs may have changed open files while the window was behind them.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -632,6 +633,18 @@ impl MemorWindow {
         cx.notify();
     }
 
+    /// The scrim of the dialog or box open over the window, if it has one, for the title bar
+    /// to lay over its tabs and buttons, which cannot be used meanwhile.
+    fn title_bar_scrim(&self, window: &Window) -> Option<Rgba> {
+        if window.has_active_prompt() {
+            Some(color::scrim())
+        } else if self.quick_open.is_some() || self.go_to_line.is_some() {
+            Some(color::quick_open_scrim())
+        } else {
+            None
+        }
+    }
+
     fn sync_window_title(&mut self, window: &mut Window) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
@@ -654,6 +667,7 @@ impl Focusable for MemorWindow {
 impl Render for MemorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_window_title(window);
+        let scrim = self.title_bar_scrim(window);
         // Resizing the window, or the scroll arrows appearing, narrows the tab strip and can
         // push the active tab out of view.
         let viewport = window.viewport_size();
@@ -771,6 +785,7 @@ impl Render for MemorWindow {
             }
         };
         let tab_bar = TabBar::new(items, self.active, self.tab_scroll.clone())
+            .dimmed(scrim)
             .overflow(self.tab_overflow)
             .drop_target(self.tab_drop)
             .on_drag_over({
@@ -818,6 +833,7 @@ impl Render for MemorWindow {
                 Err(message) => Sidebar::new(title, message.iter().copied()),
             }
             .vault(vault)
+            .dimmed(scrim)
             .on_toggle(toggle_sidebar.clone())
         });
         // Vault mode shows where the active file sits, or its full path when it is outside
@@ -876,7 +892,17 @@ impl Render for MemorWindow {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(tab_bar)
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(dims::TAB_BAR_HEIGHT)
+                            // Laid out from the right, so the buttons come first and win the
+                            // pixel they share with the tab bar at fractional scales.
+                            .flex()
+                            .flex_row_reverse()
+                            .child(CaptionButtons)
+                            .child(tab_bar),
+                    )
                     .children(breadcrumb)
                     .child(
                         div()
@@ -891,6 +917,13 @@ impl Render for MemorWindow {
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
             .children(self.go_to_line.as_ref().map(|(view, _)| view.clone()))
             .children(self.encoding_menu.as_ref().map(|(view, _)| view.clone()))
+            // Last, so a press there only resizes the window, even with a layer open. Not during
+            // a drag: a tab or a file let go there must still land.
+            .children(
+                (!cx.has_active_drag())
+                    .then(|| title_bar::top_resize_band(window))
+                    .flatten(),
+            )
     }
 }
 
@@ -902,11 +935,11 @@ mod tests {
     use crate::theme::size as dims;
 
     #[test]
-    fn a_roomy_work_area_gets_the_default_size_centered_with_the_title_bar() {
+    fn a_roomy_work_area_gets_the_default_size_centered() {
         let area = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1032.)));
         let bounds = initial_window_bounds(area);
         assert_eq!(bounds.size, size(dims::WINDOW_WIDTH, dims::WINDOW_HEIGHT));
-        assert_eq!(bounds.origin, point(px(480.), px(192.)));
+        assert_eq!(bounds.origin, point(px(480.), px(176.)));
     }
 
     #[test]
@@ -915,9 +948,8 @@ mod tests {
         let area = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(672.)));
         let bounds = initial_window_bounds(area);
         assert_eq!(bounds.size.width, dims::WINDOW_WIDTH);
-        assert_eq!(bounds.size.height, px(624.));
-        let titlebar_top = bounds.origin.y - dims::WINDOW_TITLEBAR_ALLOWANCE;
-        assert_eq!(titlebar_top, dims::WINDOW_SCREEN_MARGIN);
+        assert_eq!(bounds.size.height, px(656.));
+        assert_eq!(bounds.top(), dims::WINDOW_SCREEN_MARGIN);
         assert_eq!(bounds.bottom(), area.bottom() - dims::WINDOW_SCREEN_MARGIN);
     }
 
@@ -930,7 +962,7 @@ mod tests {
             bounds.origin.x,
             px(-1280.) + (px(1280.) - dims::WINDOW_WIDTH) * 0.5
         );
-        assert_eq!(bounds.origin.y - dims::WINDOW_TITLEBAR_ALLOWANCE, px(56.));
+        assert_eq!(bounds.origin.y, px(56.));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::editor::{SearchField, SearchFieldEvent, list_scrollbar};
+use super::title_bar;
 use super::{MemorWindow, QuickOpenFile, icon};
 use crate::assets::icon::SEARCH;
 use crate::fuzzy::{self, Match};
@@ -342,11 +343,11 @@ impl Render for QuickOpen {
             .items_start()
             .pt(size::QUICK_OPEN_TOP)
             .px(size::EDITOR_MIN_PADDING_X)
-            .bg(color::quick_open_scrim())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(QuickOpenEvent::Dismissed)),
             )
+            .child(title_bar::scrim_below(color::quick_open_scrim()))
             .child(
                 div()
                     .w(size::QUICK_OPEN_WIDTH)
@@ -390,6 +391,7 @@ impl Render for QuickOpen {
                             .child(message)
                     })),
             )
+            .child(title_bar::over_layer())
     }
 }
 

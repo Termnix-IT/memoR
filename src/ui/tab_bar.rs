@@ -1,17 +1,19 @@
-//! Tab bar: sidebar toggle (while the sidebar is closed), tabs and the new-tab button; and the
-//! breadcrumb shown under it in Vault mode.
+//! Tab bar: sidebar toggle (while the sidebar is closed), tabs and the new-tab button, then
+//! empty room that moves the window, as the bar is also the title bar; and the breadcrumb
+//! shown under it in Vault mode.
 
 use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Div, HighlightStyle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Render, RenderOnce, ScrollHandle,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, RenderOnce, Rgba, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Svg, Transformation,
     Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, radians,
 };
 
 use super::icon;
+use super::title_bar::{self, drag_area};
 use super::tooltip::Tooltip;
 use crate::assets::icon::{CHEVRON_RIGHT, SIDEBAR_TOGGLE, TAB_ADD, TAB_CLOSE};
 use crate::theme::{Theme, color, size, text};
@@ -144,6 +146,8 @@ pub struct TabBar {
     drop: Option<TabDrop>,
     on_drag_over: DropHandler,
     on_move: MoveHandler,
+    /// The scrim of the dialog or box open over the window, laid over the tabs and buttons.
+    dim: Option<Rgba>,
 }
 
 impl TabBar {
@@ -159,8 +163,16 @@ impl TabBar {
             overflow: Overflow::default(),
             drop: None,
             on_drag_over: Rc::new(|_, _, _| {}),
+            dim: None,
             on_move: Rc::new(|_, _, _, _| {}),
         }
+    }
+
+    /// Dims the tabs and buttons under `scrim` while a dialog or box is open (see
+    /// [`title_bar::dim`]).
+    pub fn dimmed(mut self, scrim: Option<Rgba>) -> Self {
+        self.dim = scrim;
+        self
     }
 
     pub fn drop_target(mut self, drop: Option<TabDrop>) -> Self {
@@ -219,6 +231,7 @@ impl TabBar {
 pub(super) fn icon_button(
     id: &'static str,
     glyph: Svg,
+    rest: Rgba,
     tooltip: &'static str,
     on_click: ClickHandler,
 ) -> impl IntoElement {
@@ -236,7 +249,7 @@ pub(super) fn icon_button(
         .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
         .child(
             glyph
-                .text_color(color::text_muted())
+                .text_color(rest)
                 .group_hover(id, |style| style.text_color(color::text())),
         )
 }
@@ -282,6 +295,7 @@ fn scroll_button(
     scroll: &ScrollHandle,
     side: Side,
     enabled: bool,
+    rest: Rgba,
 ) -> impl IntoElement {
     if !enabled {
         return div()
@@ -303,6 +317,7 @@ fn scroll_button(
         .child(icon_button(
             id,
             arrow(side),
+            rest,
             tooltip,
             Rc::new(move |window: &mut Window, _: &mut App| {
                 let strip = scroll.bounds();
@@ -360,7 +375,8 @@ impl Overflow {
 }
 
 impl RenderOnce for TabBar {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let rest = title_bar::icon_color(window);
         // While the tabs overflow, arrows sit on both sides of the strip; an arrow with no
         // hidden tab on its side is dimmed, so the strip keeps its width as it scrolls. The
         // mouse wheel also scrolls the strip.
@@ -369,9 +385,20 @@ impl RenderOnce for TabBar {
             hidden_left,
             hidden_right,
         } = self.overflow;
-        let scroll_left = scroll_button("scroll-tabs-left", &self.scroll, Side::Left, hidden_left);
-        let scroll_right =
-            scroll_button("scroll-tabs-right", &self.scroll, Side::Right, hidden_right);
+        let scroll_left = scroll_button(
+            "scroll-tabs-left",
+            &self.scroll,
+            Side::Left,
+            hidden_left,
+            rest,
+        );
+        let scroll_right = scroll_button(
+            "scroll-tabs-right",
+            &self.scroll,
+            Side::Right,
+            hidden_right,
+            rest,
+        );
         let count = self.tabs.len();
         let ids: Rc<[SharedString]> = self.tabs.iter().map(|tab| tab.id.clone()).collect();
         let dragged_from = self.drop.map(|drop| drop.from);
@@ -511,9 +538,12 @@ impl RenderOnce for TabBar {
         let shown_drop = self.drop;
         div()
             .id("tab-bar")
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            // In a narrow window the end of the bar is cut off rather than drawn over the
+            // caption buttons, where its empty room would take their presses.
+            .overflow_hidden()
             .h(size::TAB_BAR_HEIGHT)
-            .w_full()
             .flex()
             .items_center()
             .bg(color::chrome_bg())
@@ -541,67 +571,83 @@ impl RenderOnce for TabBar {
                 );
                 on_move(dragged.id.clone(), slot, window, cx);
             })
-            .when_some(self.on_toggle_sidebar, |bar, on_toggle| {
-                bar.child(div().flex_none().px_1().child(icon_button(
-                    "toggle-sidebar",
-                    sidebar_toggle_icon(),
-                    "サイドバーを開く（Ctrl+B）",
-                    on_toggle,
-                )))
-            })
-            // A 1px line between each arrow and the strip marks where tabs are cut off.
-            .when(arrows, |bar| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .border_r_1()
-                        .border_color(color::border())
-                        .child(scroll_left),
-                )
-            })
-            .child(
-                // The fades sit outside the scrolling strip so they stay at its ends.
+            .child(title_bar::dim(
                 div()
                     .h_full()
                     .min_w_0()
-                    .relative()
                     .flex()
+                    .items_center()
+                    .when_some(self.on_toggle_sidebar, |bar, on_toggle| {
+                        bar.child(div().flex_none().px_1().child(icon_button(
+                            "toggle-sidebar",
+                            sidebar_toggle_icon(),
+                            rest,
+                            "サイドバーを開く（Ctrl+B）",
+                            on_toggle,
+                        )))
+                    })
+                    // A 1px line between each arrow and the strip marks where tabs are cut off.
+                    .when(arrows, |bar| {
+                        bar.child(
+                            div()
+                                .flex_none()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .border_r_1()
+                                .border_color(color::border())
+                                .child(scroll_left),
+                        )
+                    })
                     .child(
+                        // The fades sit outside the scrolling strip so they stay at its ends.
                         div()
-                            .id("tab-strip")
                             .h_full()
                             .min_w_0()
+                            .relative()
                             .flex()
-                            .items_end()
-                            .overflow_x_scroll()
-                            .track_scroll(&self.scroll)
-                            .children(tabs),
+                            .child(
+                                div()
+                                    .id("tab-strip")
+                                    .h_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_end()
+                                    .overflow_x_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .children(tabs),
+                            )
+                            .when(hidden_left, |strip| strip.child(edge_fade(Side::Left)))
+                            .when(hidden_right, |strip| strip.child(edge_fade(Side::Right)))
+                            .children(marker),
                     )
-                    .when(hidden_left, |strip| strip.child(edge_fade(Side::Left)))
-                    .when(hidden_right, |strip| strip.child(edge_fade(Side::Right)))
-                    .children(marker),
+                    .when(arrows, |bar| {
+                        bar.child(
+                            div()
+                                .flex_none()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .border_l_1()
+                                .border_color(color::border())
+                                .child(scroll_right),
+                        )
+                    })
+                    .child(div().flex_none().pl_2().pr_1().child(icon_button(
+                        "new-tab",
+                        icon(TAB_ADD, size::ICON),
+                        rest,
+                        "新しいタブ（Ctrl+T）",
+                        self.on_new,
+                    ))),
+                self.dim,
+            ))
+            // The strip gives way first, so some room to move the window always stays.
+            .child(
+                drag_area("tab-bar-drag")
+                    .flex_1()
+                    .min_w(size::TITLE_BAR_DRAG_MIN_WIDTH),
             )
-            .when(arrows, |bar| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .border_l_1()
-                        .border_color(color::border())
-                        .child(scroll_right),
-                )
-            })
-            .child(div().flex_none().pl_2().pr_1().child(icon_button(
-                "new-tab",
-                icon(TAB_ADD, size::ICON),
-                "新しいタブ（Ctrl+T）",
-                self.on_new,
-            )))
     }
 }
 

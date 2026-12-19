@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::editor::{SearchField, SearchFieldEvent};
+use super::title_bar;
 use super::{GoToLine, MemorWindow, icon};
 use crate::assets::icon::NOTICE_ERROR;
 use crate::theme::{color, size, text};
@@ -132,11 +133,11 @@ impl Render for LineBox {
             .items_start()
             .pt(size::QUICK_OPEN_TOP)
             .px(size::EDITOR_MIN_PADDING_X)
-            .bg(color::quick_open_scrim())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(LineBoxEvent::Dismissed)),
             )
+            .child(title_bar::scrim_below(color::quick_open_scrim()))
             .child(
                 div()
                     .w(size::QUICK_OPEN_WIDTH)
@@ -181,6 +182,7 @@ impl Render for LineBox {
                         )
                     }),
             )
+            .child(title_bar::over_layer())
     }
 }
 
