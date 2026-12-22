@@ -110,7 +110,7 @@ enabled = false
 root_path = ""   # 例: 'D:\Notes'（\を含むパスは'で囲みます）
 
 [files]
-extensions = ["txt", "md", "markdown", "log"]   # サイドバー、Ctrl+P、全文検索に出すファイルの拡張子。["*"]にすると、すべてのファイルを出します
+extensions = ["txt", "md", "markdown", "log"]   # ツリー、Ctrl+P、全文検索に出すファイルの拡張子。["*"]にすると、すべてのファイルを出します
 "#;
 
 /// `%APPDATA%\memoR\config.toml`, or `None` when `APPDATA` is not set.
