@@ -1,6 +1,7 @@
-//! Markdown headings, found without a full parser so the editor can tint them as the user
-//! types. Does not depend on GPUI.
+//! Markdown headings and marks, found without a full parser so the editor can tint them as the
+//! user types. Does not depend on GPUI.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
@@ -12,6 +13,55 @@ pub fn is_markdown(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
 }
 
+/// What Enter does at the end of a list item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListEnter {
+    /// Starts the next item: type a line break and this after it.
+    Next(String),
+    /// The item has no text, so it ends the list: take out this many bytes before the caret,
+    /// the item's marker.
+    End(usize),
+}
+
+/// What Enter does with the caret after `before`, the text of its line up to the caret, when
+/// that line is a list item (`-`, `*`, `+`, `1.`, `1)`) or a quote (`>`); `None` for any other
+/// line. A task's box starts empty on the next line, and a number goes up by one.
+pub fn list_enter(before: &str) -> Option<ListEnter> {
+    let body = before.trim_start_matches([' ', '\t']);
+    let indent = &before[..before.len() - body.len()];
+    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+    let (marker, rest) = if let Some(rest) = body.strip_prefix("> ") {
+        ("> ".to_string(), rest)
+    } else if let Some(mark @ ('-' | '*' | '+')) = body.chars().next() {
+        let rest = body[1..].strip_prefix(' ')?;
+        let boxed = ["[ ] ", "[x] ", "[X] "]
+            .iter()
+            .find_map(|task| rest.strip_prefix(task));
+        match boxed {
+            Some(rest) => (format!("{mark} [ ] "), rest),
+            None => (format!("{mark} "), rest),
+        }
+    } else if (1..=9).contains(&digits) {
+        // CommonMark allows nine digits, which also keeps the next number within range.
+        let next = body[..digits].parse::<u64>().ok()? + 1;
+        let mark = body[digits..]
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '.' | ')'))?;
+        (
+            format!("{next}{mark} "),
+            body[digits + 1..].strip_prefix(' ')?,
+        )
+    } else {
+        return None;
+    };
+    Some(if rest.trim().is_empty() {
+        ListEnter::End(body.len())
+    } else {
+        ListEnter::Next(format!("{indent}{marker}"))
+    })
+}
+
 /// A heading line, as UTF-8 byte offsets into the whole text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heading {
@@ -19,6 +69,204 @@ pub struct Heading {
     pub marker: Range<usize>,
     /// The text after them up to the end of the line; empty for a bare `#`.
     pub title: Range<usize>,
+}
+
+/// A piece of Markdown syntax that the editor colors, besides headings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind {
+    /// A list item's marker with its task box, or a quote's `>`.
+    Marker,
+    /// Inline code with its backticks.
+    Code,
+    /// A web address.
+    Link,
+}
+
+/// Finds the marks of `text`, as UTF-8 byte ranges in order, none overlapping. Headings and
+/// fenced code blocks have none. Gives up with `None` past `limit` marks. Each line is read by
+/// itself, so code that runs over a line break is left plain.
+pub fn marks(text: &str, limit: usize) -> Option<Vec<(Range<usize>, MarkKind)>> {
+    let mut found = Vec::new();
+    let mut fences = Fences::default();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        if !fences.hides(FenceLine::of(body)) && !is_heading(body) {
+            line_marks(body, start, limit, &mut found);
+            if found.len() > limit {
+                return None;
+            }
+        }
+        start += line.len();
+    }
+    Some(found)
+}
+
+/// Whether a line that follows `before`, whole lines from the top of the text, sits in a
+/// fenced code block.
+pub fn in_code_block(before: &str) -> bool {
+    let mut fences = Fences::default();
+    for line in before.split_inclusive('\n') {
+        fences.hides(FenceLine::of(line.trim_end_matches(['\n', '\r'])));
+    }
+    fences.open.is_some()
+}
+
+/// Close enough to [`Scanner`]'s rule to keep marks out of headings.
+fn is_heading(line: &str) -> bool {
+    let body = line.trim_start_matches(' ');
+    let after = body.trim_start_matches('#');
+    let hashes = body.len() - after.len();
+    line.len() - body.len() <= 3
+        && (1..=6).contains(&hashes)
+        && (after.is_empty() || after.starts_with([' ', '\t']))
+}
+
+/// Stops once `found` is past `limit`, as one line can hold a great many marks.
+fn line_marks(line: &str, start: usize, limit: usize, found: &mut Vec<(Range<usize>, MarkKind)>) {
+    let mut at = line.len() - line.trim_start_matches([' ', '\t']).len();
+    // Quotes nest, and a list can sit in a quote.
+    while line[at..].starts_with('>') && found.len() <= limit {
+        found.push((start + at..start + at + 1, MarkKind::Marker));
+        at += 1;
+        at += usize::from(line[at..].starts_with(' '));
+    }
+    if let Some(length) = list_marker_len(&line[at..]) {
+        found.push((start + at..start + at + length, MarkKind::Marker));
+        at += length;
+    }
+    let bytes = line.as_bytes();
+    let mut last_runs = None;
+    while at < bytes.len() && found.len() <= limit {
+        match bytes[at] {
+            b'`' => {
+                let ticks = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+                let closes = last_runs
+                    .get_or_insert_with(|| last_tick_runs(bytes, at))
+                    .get(&ticks)
+                    .is_some_and(|&last| last > at);
+                match closes
+                    .then(|| closing_ticks(bytes, at + ticks, ticks))
+                    .flatten()
+                {
+                    Some(end) => {
+                        found.push((start + at..start + end, MarkKind::Code));
+                        at = end;
+                    }
+                    None => at += ticks,
+                }
+            }
+            b'h' => {
+                let length = link_len(&line[at..]);
+                if length > 0 {
+                    found.push((start + at..start + at + length, MarkKind::Link));
+                }
+                at += length.max(1);
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// The length of the marker `body` starts with, its task box included and the space after it
+/// not: `-`, `*`, `+`, `1.`, `1)`, `- [ ]`.
+fn list_marker_len(body: &str) -> Option<usize> {
+    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = match body.as_bytes().get(digits)? {
+        b'-' | b'*' | b'+' if digits == 0 => 1,
+        b'.' | b')' if (1..=9).contains(&digits) => digits + 1,
+        _ => return None,
+    };
+    let rest = body[marker..].strip_prefix(' ')?;
+    let boxed = ["[ ] ", "[x] ", "[X] "]
+        .iter()
+        .any(|task| rest.starts_with(task));
+    Some(if boxed { marker + 4 } else { marker })
+}
+
+/// Where the last run of each length of backticks starts, from `from` on. Without it, a line of
+/// many runs that nothing closes would be read to its end once for each of them.
+fn last_tick_runs(bytes: &[u8], from: usize) -> HashMap<usize, usize> {
+    let mut last = HashMap::new();
+    let mut at = from;
+    while at < bytes.len() {
+        let run = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+        if run > 0 {
+            last.insert(run, at);
+        }
+        at += run.max(1);
+    }
+    last
+}
+
+/// Where a run of exactly `ticks` backticks, looked for from `from`, ends.
+fn closing_ticks(bytes: &[u8], from: usize, ticks: usize) -> Option<usize> {
+    let mut at = from;
+    while at < bytes.len() {
+        let run = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+        if run == ticks {
+            return Some(at + run);
+        }
+        at += run.max(1);
+    }
+    None
+}
+
+/// The length of the web address `text` starts with, or 0. It ends before anything but the
+/// ASCII an address is made of, as Japanese often goes on right after one, and leaves out the
+/// punctuation of the sentence around it.
+fn link_len(text: &str) -> usize {
+    let Some(scheme) = ["https://", "http://"]
+        .iter()
+        .find(|scheme| text.starts_with(**scheme))
+    else {
+        return 0;
+    };
+    let length = text
+        .bytes()
+        .take_while(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"' | b'`' | b')'))
+        .count();
+    let address = text[..length].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', ']']);
+    if address.len() > scheme.len() {
+        address.len()
+    } else {
+        0
+    }
+}
+
+/// Which lines sit in a fenced code block, told line by line from the top.
+#[derive(Default)]
+struct Fences {
+    /// The open code fence: its character and how many of them opened it.
+    open: Option<(u8, usize)>,
+}
+
+impl Fences {
+    /// Takes the next line; whether it is a fence or in the block of one.
+    fn hides(&mut self, line: FenceLine) -> bool {
+        if let FenceLine::Fence {
+            c,
+            count,
+            backtick,
+            text,
+            ..
+        } = line
+            && count >= 3
+        {
+            match self.open {
+                None if !(c == b'`' && backtick) => {
+                    self.open = Some((c, count));
+                    return true;
+                }
+                Some((open, opened_with)) if open == c && count >= opened_with && !text => {
+                    self.open = None;
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        self.open.is_some()
+    }
 }
 
 /// Bytes kept from the start of each line, enough for three spaces, six `#` and the space
@@ -70,6 +318,18 @@ enum FenceLine {
 }
 
 impl FenceLine {
+    fn of(line: &str) -> Self {
+        let mut state = Self::Indent(0);
+        for b in line.bytes() {
+            state = state.step(b);
+            // Only a line that begins like a fence is worth following to its end.
+            if matches!(state, Self::No) {
+                break;
+            }
+        }
+        state
+    }
+
     fn step(self, b: u8) -> Self {
         match self {
             Self::Indent(n) => match b {
@@ -126,8 +386,7 @@ struct Scanner {
     fence_line: FenceLine,
     /// The last byte of the current line so far, to tell a CR before the line break.
     last: u8,
-    /// The open code fence: its character and how many of them opened it.
-    fence: Option<(u8, usize)>,
+    fences: Fences,
     limit: usize,
     /// More than `limit` headings were found.
     over: bool,
@@ -142,7 +401,7 @@ impl Default for Scanner {
             prefix_len: 0,
             fence_line: FenceLine::Indent(0),
             last: 0,
-            fence: None,
+            fences: Fences::default(),
             limit: usize::MAX,
             over: false,
         }
@@ -193,28 +452,7 @@ impl Scanner {
         self.prefix_len = 0;
         self.fence_line = FenceLine::Indent(0);
         self.last = 0;
-        if let FenceLine::Fence {
-            c,
-            count,
-            backtick,
-            text,
-            ..
-        } = fence_line
-            && count >= 3
-        {
-            match self.fence {
-                None if !(c == b'`' && backtick) => {
-                    self.fence = Some((c, count));
-                    return;
-                }
-                Some((open, opened_with)) if open == c && count >= opened_with && !text => {
-                    self.fence = None;
-                    return;
-                }
-                _ => {}
-            }
-        }
-        if self.fence.is_some() {
+        if self.fences.hides(fence_line) {
             return;
         }
         let indent = line.iter().take_while(|&&b| b == b' ').count();
@@ -261,6 +499,85 @@ mod tests {
             .into_iter()
             .map(|h| (&text[h.marker], &text[h.title]))
             .collect()
+    }
+
+    #[test]
+    fn enter_carries_a_list_on_and_an_empty_item_ends_it() {
+        let next = |text: &str| Some(ListEnter::Next(text.to_string()));
+        assert_eq!(list_enter("- 牛乳"), next("- "));
+        assert_eq!(list_enter("  * a"), next("  * "));
+        assert_eq!(list_enter("- [x] 本を返す"), next("- [ ] "));
+        assert_eq!(list_enter("9. a"), next("10. "));
+        assert_eq!(list_enter("1) a"), next("2) "));
+        assert_eq!(list_enter("> 引用"), next("> "));
+        assert_eq!(list_enter("- "), Some(ListEnter::End(2)));
+        assert_eq!(list_enter("  - [ ] "), Some(ListEnter::End(6)));
+        assert_eq!(list_enter("10. "), Some(ListEnter::End(4)));
+        for plain in ["", "text", "-", "-a", "---", "2026.12", "1.5", "2026年"] {
+            assert_eq!(list_enter(plain), None, "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn list_quote_code_and_address_are_marked() {
+        use MarkKind::*;
+        let find = |text: &'static str| -> Vec<(&str, MarkKind)> {
+            (marks(text, usize::MAX).unwrap().into_iter())
+                .map(|(range, kind)| (&text[range], kind))
+                .collect()
+        };
+        assert_eq!(
+            find("- 牛乳\r\n  - [x] `済`み\n12) a\n> > 引用\n> - b"),
+            [
+                ("-", Marker),
+                ("- [x]", Marker),
+                ("`済`", Code),
+                ("12)", Marker),
+                (">", Marker),
+                (">", Marker),
+                (">", Marker),
+                ("-", Marker)
+            ]
+        );
+        assert_eq!(
+            find(
+                "詳細はhttps://example.com/a?b=1を見る（http://example.com）。\n[x](https://a.example/)."
+            ),
+            [
+                ("https://example.com/a?b=1", Link),
+                ("http://example.com", Link),
+                ("https://a.example/", Link)
+            ]
+        );
+        assert_eq!(find("``a`b`` ` c"), [("``a`b``", Code)]);
+        // Headings, fenced code and what only looks like a mark stay plain.
+        assert!(find("# `a`\n```\n- a\n```\n---\n-a\n2026.12\nhttps://\n**太字**").is_empty());
+        assert_eq!(find("```\n- a\n```\n- b"), [("-", Marker)]);
+        assert_eq!(marks("- a\n- b", 1), None);
+    }
+
+    #[test]
+    fn a_line_after_an_open_fence_is_in_a_code_block() {
+        assert!(in_code_block("a\n```text\n- b\n"));
+        assert!(!in_code_block("a\n```text\n- b\n```\n"));
+        assert!(!in_code_block("- a `b`\n"));
+        assert!(!in_code_block(""));
+    }
+
+    #[test]
+    fn one_line_of_too_many_marks_gives_none() {
+        assert_eq!(marks(&">".repeat(1000), 10), None);
+        assert_eq!(marks(&"`a` ".repeat(1000), 10), None);
+        assert_eq!(marks(&">".repeat(10), 10).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn runs_of_backticks_that_nothing_closes_are_not_code() {
+        assert_eq!(marks("``` `` `a", 10), Some(vec![]));
+        let text = "`` ` ``` `a` ``";
+        assert_eq!(marks(text, 10), Some(vec![(0..text.len(), MarkKind::Code)]));
+        let open: String = (1..200).map(|n| "`".repeat(n) + " ").collect();
+        assert_eq!(marks(&open, 10), Some(vec![]));
     }
 
     #[test]

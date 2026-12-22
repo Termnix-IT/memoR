@@ -323,6 +323,7 @@ impl MemorWindow {
             self.renaming = Some((path.clone(), path.with_file_name(&name)));
         }
         let job_target = target.clone();
+        let filter = self.file_filter.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (path, result, listing) = cx
                 .background_spawn(async move {
@@ -343,7 +344,7 @@ impl MemorWindow {
                     };
                     let listing = path
                         .parent()
-                        .map(|parent| workspace::list_dir(&root, parent));
+                        .map(|parent| workspace::list_dir(&root, parent, &filter));
                     (path, result, listing)
                 })
                 .await;
@@ -424,7 +425,7 @@ impl MemorWindow {
                     EditTarget::New { .. } => {}
                 }
                 if still_open && field_focused && !from_blur {
-                    match target {
+                    match &target {
                         // A new note opens, ready to write in.
                         EditTarget::New {
                             kind: EntryKind::File,
@@ -437,12 +438,15 @@ impl MemorWindow {
                     }
                 }
                 if !visible {
-                    self.show_notice(
-                        Notice::info(format!(
-                            "「{name}」は.gitignoreに書かれているか、ピリオドで始まるため、ツリーに表示しません。"
-                        )),
-                        cx,
-                    );
+                    let kind = match &target {
+                        EditTarget::New { kind, .. } | EditTarget::Rename { kind, .. } => *kind,
+                    };
+                    let why = if kind == EntryKind::File && !self.file_filter.shows(&path) {
+                        "は表示する種類のファイルではないため、ツリーに表示しません。"
+                    } else {
+                        "は.gitignoreに書かれているか、ピリオドで始まるため、ツリーに表示しません。"
+                    };
+                    self.show_notice(Notice::info(format!("「{name}」{why}")), cx);
                 }
             }
             Err(error) => {
@@ -497,6 +501,11 @@ impl MemorWindow {
             tab.path = Some(renamed);
             moved = true;
         }
+        for closed in &mut self.closed_tabs {
+            if let Some(renamed) = rebase(closed, old, new) {
+                *closed = renamed;
+            }
+        }
         if let Some(dir) = self
             .last_dir
             .as_deref()
@@ -535,10 +544,20 @@ impl MemorWindow {
                     .as_deref()
                     .is_some_and(|file| is_within(file, &path))
         });
+        // The tree leaves files of other kinds out, so what goes along may be more than it
+        // shows.
+        let hidden = kind == EntryKind::Dir && self.file_filter.is_partial();
+        let detail = [
+            hidden.then_some("ツリーに表示していないファイルがあれば、一緒に移します。"),
+            unsaved.then_some("未保存の変更があるタブは、閉じずに残します。"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<String>();
         let answer = window.prompt(
             PromptLevel::Warning,
             &message,
-            unsaved.then_some("未保存の変更があるタブは、閉じずに残します。"),
+            (!detail.is_empty()).then_some(detail.as_str()),
             &[
                 // Not the recommended answer, so Enter starts on cancel: Delete pressed by
                 // mistake and then Enter moves nothing.
@@ -594,6 +613,7 @@ impl MemorWindow {
             })
             .collect();
         let target = path.clone();
+        let filter = self.file_filter.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (result, listing, checked) = cx
                 .background_spawn(async move {
@@ -609,7 +629,7 @@ impl MemorWindow {
                     let result = file_ops::move_to_recycle_bin(&target);
                     let listing = root
                         .zip(target.parent())
-                        .map(|(root, parent)| workspace::list_dir(&root, parent));
+                        .map(|(root, parent)| workspace::list_dir(&root, parent, &filter));
                     (result, listing, checked)
                 })
                 .await;

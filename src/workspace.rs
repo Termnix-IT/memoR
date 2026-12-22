@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{self, Component, Path, PathBuf, Prefix};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use ignore::gitignore::Gitignore;
@@ -19,6 +20,58 @@ pub struct TreeEntry {
     pub name: String,
     pub path: PathBuf,
     pub kind: EntryKind,
+}
+
+/// Which files are listed: those with one of these extensions, so that images, PDFs and the
+/// like, which memoR cannot open, do not bury the notes. Folders are always listed, as
+/// finding out what is in them would mean reading them all.
+#[derive(Clone, Debug)]
+pub struct FileFilter {
+    /// Without the period, in lower case. `None` lists every file.
+    extensions: Option<Arc<[String]>>,
+}
+
+impl FileFilter {
+    /// `extensions` as written in config.toml: `md`, `.md` and `*.md` mean the same, and `*`
+    /// lists every file.
+    pub fn new(extensions: &[String]) -> Self {
+        let all = extensions.iter().any(|extension| Self::is_all(extension));
+        let extensions: Vec<String> = extensions
+            .iter()
+            .map(|extension| Self::bare(extension).to_lowercase())
+            .filter(|extension| !extension.is_empty())
+            .collect();
+        Self {
+            extensions: (!all).then(|| extensions.into()),
+        }
+    }
+
+    /// Whether `extension` names nothing: not an extension, and not every file either.
+    pub fn is_blank(extension: &str) -> bool {
+        !Self::is_all(extension) && Self::bare(extension).is_empty()
+    }
+
+    fn is_all(extension: &str) -> bool {
+        matches!(extension.trim(), "*" | "*.*")
+    }
+
+    fn bare(extension: &str) -> &str {
+        extension.trim().trim_start_matches(['*', '.'])
+    }
+
+    pub fn shows(&self, file: &Path) -> bool {
+        let Some(extensions) = &self.extensions else {
+            return true;
+        };
+        file.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extensions.contains(&extension.to_lowercase()))
+    }
+
+    /// Whether some files may be left out.
+    pub fn is_partial(&self) -> bool {
+        self.extensions.is_some()
+    }
 }
 
 // Load only this directory's rules. In particular, never consult Git config,
@@ -65,7 +118,7 @@ fn visible_kind(path: &Path, metadata: &Metadata, rules: &[Gitignore]) -> Option
 }
 
 /// List just one level, loading the same rules a scan would encounter on the way.
-pub fn list_dir(root: &Path, dir: &Path) -> io::Result<Vec<TreeEntry>> {
+pub fn list_dir(root: &Path, dir: &Path, filter: &FileFilter) -> io::Result<Vec<TreeEntry>> {
     let dir = path::absolute(dir)?;
     let entries = fs::read_dir(&dir)?;
     let mut rules = Vec::new();
@@ -92,7 +145,9 @@ pub fn list_dir(root: &Path, dir: &Path) -> io::Result<Vec<TreeEntry>> {
             continue;
         };
         let path = entry.path();
-        if let Some(kind) = visible_kind(&path, &metadata, &rules) {
+        if let Some(kind) = visible_kind(&path, &metadata, &rules)
+            && (kind == EntryKind::Dir || filter.shows(&path))
+        {
             let name = entry.file_name().to_string_lossy().into_owned();
             result.push((name.to_lowercase(), TreeEntry { name, path, kind }));
         }
@@ -154,11 +209,21 @@ fn natural_cmp(mut a: &str, mut b: &str) -> Ordering {
 }
 
 /// Depth-first, with cancellation between directory entries, even excluded ones.
-pub fn scan_files(root: &Path, cancel: &AtomicBool, limit: usize) -> Vec<String> {
-    scan_until(root, limit, || cancel.load(Relaxed))
+pub fn scan_files(
+    root: &Path,
+    filter: &FileFilter,
+    cancel: &AtomicBool,
+    limit: usize,
+) -> Vec<String> {
+    scan_until(root, filter, limit, || cancel.load(Relaxed))
 }
 
-fn scan_until(root: &Path, limit: usize, mut cancelled: impl FnMut() -> bool) -> Vec<String> {
+fn scan_until(
+    root: &Path,
+    filter: &FileFilter,
+    limit: usize,
+    mut cancelled: impl FnMut() -> bool,
+) -> Vec<String> {
     let mut files = Vec::new();
     // The root may itself be a link the user chose, as the tree allows; links inside it
     // are still skipped.
@@ -193,7 +258,7 @@ fn scan_until(root: &Path, limit: usize, mut cancelled: impl FnMut() -> bool) ->
                     add_rules(&path, &mut rules);
                 }
             }
-            Some(EntryKind::File) => {
+            Some(EntryKind::File) if filter.shows(&path) => {
                 if let Ok(relative) = path.strip_prefix(root) {
                     let name = relative.to_string_lossy();
                     files.push(if cfg!(windows) {
@@ -203,7 +268,7 @@ fn scan_until(root: &Path, limit: usize, mut cancelled: impl FnMut() -> bool) ->
                     });
                 }
             }
-            None => {}
+            Some(EntryKind::File) | None => {}
         }
     }
     files
@@ -259,8 +324,12 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn all() -> FileFilter {
+        FileFilter::new(&["*".into()])
+    }
+
     fn names(root: &Path, dir: &Path) -> Vec<String> {
-        list_dir(root, dir)
+        list_dir(root, dir, &all())
             .unwrap()
             .into_iter()
             .map(|e| e.name)
@@ -268,9 +337,48 @@ mod tests {
     }
 
     fn scan(root: &Path) -> Vec<String> {
-        let mut files = scan_files(root, &AtomicBool::new(false), usize::MAX);
+        let mut files = scan_files(root, &all(), &AtomicBool::new(false), usize::MAX);
         files.sort();
         files
+    }
+
+    #[test]
+    fn only_the_chosen_kinds_of_file_are_listed() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("photos.d")).unwrap();
+        for name in [
+            "a.md",
+            "B.TXT",
+            "c.png",
+            "README",
+            "photos.d/d.jpg",
+            "photos.d/e.md",
+        ] {
+            fs::write(root.join(name), "").unwrap();
+        }
+        let filter = FileFilter::new(&["md".into(), ".txt".into()]);
+        let listed: Vec<_> = list_dir(root, root, &filter)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(listed, ["photos.d", "a.md", "B.TXT"]);
+        let mut files = scan_files(root, &filter, &AtomicBool::new(false), usize::MAX);
+        files.sort();
+        assert_eq!(files, ["B.TXT", "a.md", "photos.d/e.md"]);
+        // The limit counts only the files listed.
+        assert_eq!(
+            scan_files(root, &filter, &AtomicBool::new(false), 3).len(),
+            3
+        );
+
+        assert!(FileFilter::new(&["*.md".into()]).shows(Path::new("a.md")));
+        assert!(!FileFilter::new(&["*.md".into()]).shows(Path::new("a.txt")));
+        assert!(all().shows(Path::new("README")));
+        // A blank among them does not list everything.
+        let filter = FileFilter::new(&["md".into(), "".into(), ".".into()]);
+        assert!(filter.shows(Path::new("a.md")) && !filter.shows(Path::new("a.png")));
     }
 
     #[test]
@@ -292,7 +400,7 @@ mod tests {
         ] {
             fs::write(root.join(name), "").unwrap();
         }
-        let entries = list_dir(root, root).unwrap();
+        let entries = list_dir(root, root, &all()).unwrap();
         assert_eq!(
             entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             ["Z2", "z10", "2.md", "10.md", "A2", "a02", "a10", "A20"]
@@ -309,7 +417,7 @@ mod tests {
                 }
             );
         }
-        assert!(list_dir(root, &root.join("missing")).is_err());
+        assert!(list_dir(root, &root.join("missing"), &all()).is_err());
         assert_eq!(
             natural_cmp("資料2", "資料100000000000000000000000"),
             Ordering::Less
@@ -368,15 +476,15 @@ mod tests {
             fs::write(root.join(file), "").unwrap();
         }
         let cancel = AtomicBool::new(false);
-        assert!(scan_files(root, &cancel, 0).is_empty());
-        assert_eq!(scan_files(root, &cancel, 2).len(), 2);
+        assert!(scan_files(root, &all(), &cancel, 0).is_empty());
+        assert_eq!(scan_files(root, &all(), &cancel, 2).len(), 2);
         cancel.store(true, Relaxed);
-        assert!(scan_files(root, &cancel, 10).is_empty());
+        assert!(scan_files(root, &all(), &cancel, 10).is_empty());
 
         // Interrupt after opening the directory and processing its first entry,
         // without relying on thread scheduling or sleeps.
         let mut polls = 0;
-        let partial = scan_until(root, 10, || {
+        let partial = scan_until(root, &all(), 10, || {
             polls += 1;
             polls > 2
         });

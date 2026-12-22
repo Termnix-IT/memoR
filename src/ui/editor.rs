@@ -9,17 +9,17 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Edges, Entity, EntityInputHandler as _,
     EventEmitter, Focusable as _, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Subscription,
+    KeyBinding, MouseButton, ParentElement as _, Pixels, Render, Rgba, Styled as _, Subscription,
     UnderlineStyle, UniformListScrollHandle, Window, div, point, px, relative, transparent_black,
 };
 use gpui_base::input::{
-    Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
+    Enter, Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
     OutdentInline, Position, Redo, Replace, Rope, RopeExt as _, Search, TextDecoration, Textarea,
     TextareaState,
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 
-use crate::markdown;
+use crate::markdown::{self, MarkKind};
 use crate::theme::{Theme, color, size, text};
 
 /// The key context gpui-base gives its text fields. gpui-base keeps the name private, so it is
@@ -50,10 +50,17 @@ pub fn init(cx: &mut App) {
     );
 }
 
-/// Markdown files larger than this many bytes get no heading highlights.
-const HEADING_SCAN_LIMIT: usize = 2 * 1024 * 1024;
+/// Markdown files larger than this many bytes get no colors.
+const MARKDOWN_SCAN_LIMIT: usize = 2 * 1024 * 1024;
 /// Nor do files with more headings than this.
 const HEADING_COUNT_LIMIT: usize = 10_000;
+/// Nor list markers, code and addresses with more of them than this.
+const MARK_COUNT_LIMIT: usize = 10_000;
+/// With more matches than this, a search leaves them in the plain color gpui-base gives them.
+const MATCH_COLOR_LIMIT: usize = 5_000;
+
+/// Enter carries a list on only from a line up to this many bytes long.
+const LIST_LINE_LIMIT: usize = 16 * 1024;
 
 /// Character and line counts shown in the status bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,10 +96,12 @@ pub struct Editor {
     stats: TextStats,
     /// Markdown headings are tinted.
     markdown: bool,
-    /// Heading decorations from the last scan, so moving to another match does not rescan.
-    headings: Vec<TextDecoration>,
+    /// Markdown decorations from the last scan, so moving to another match does not rescan.
+    syntax: Vec<TextDecoration>,
     /// The current search match, drawn brighter and underlined.
     current_match: Option<Range<usize>>,
+    /// The matches of the open search, which get the search color.
+    matches: Rc<Vec<Range<usize>>>,
     /// The text has decorations, so clearing them needs a call.
     decorated: bool,
     /// The text as it is in the tab's file, so edits that bring the text back to it (undo,
@@ -147,8 +156,9 @@ impl Editor {
                     this.refresh_stats(cx);
                     // gpui-base has found the matches again by now, and the current one may
                     // differ.
-                    this.current_match = current_match(this.input.read(cx));
-                    this.refresh_headings(cx);
+                    let state = this.input.read(cx);
+                    (this.current_match, this.matches) = (current_match(state), matches(state));
+                    this.refresh_syntax(cx);
                     cx.emit(EditorEvent::Changed);
                 }
                 // Text the IME was still converting is typed in as it stands. Once the focus
@@ -181,15 +191,16 @@ impl Editor {
             input,
             stats: TextStats::default(),
             markdown,
-            headings: Vec::new(),
+            syntax: Vec::new(),
             current_match: None,
+            matches: Rc::default(),
             decorated: false,
             saved,
             restore_cursor,
             _subscriptions: vec![subscription],
         };
         editor.refresh_stats(cx);
-        editor.refresh_headings(cx);
+        editor.refresh_syntax(cx);
         editor
     }
 
@@ -235,6 +246,18 @@ impl Editor {
 
     pub fn stats(&self) -> TextStats {
         self.stats
+    }
+
+    /// How many characters are selected, line breaks aside, as [`TextStats`] counts them.
+    pub fn selected_chars(&self, cx: &App) -> usize {
+        let state = self.input.read(cx);
+        let (text, range) = (state.text(), state.selected_range());
+        if range.is_empty() {
+            return 0;
+        }
+        let breaks = text.offset_to_point(range.end).row - text.offset_to_point(range.start).row;
+        let chars = text.byte_to_char_idx(range.end) - text.byte_to_char_idx(range.start);
+        chars.saturating_sub(breaks)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -379,8 +402,13 @@ impl Editor {
         self.input.update(cx, |state, cx| {
             if query.is_empty() {
                 state.close_search(cx);
+                state.set_editor_style(editor_style());
             } else {
                 state.set_search_query(query, !case_sensitive, cx);
+                state.set_editor_style(InputEditorStyle {
+                    selection: color::search_selection().into(),
+                    ..editor_style()
+                });
             }
         });
         self.sync_current_match(cx);
@@ -457,15 +485,19 @@ impl Editor {
 
     /// Hides the match highlights. The query stays, for F3.
     pub fn end_search(&mut self, cx: &mut Context<Self>) {
-        self.input.update(cx, |state, cx| state.close_search(cx));
+        self.input.update(cx, |state, cx| {
+            state.close_search(cx);
+            state.set_editor_style(editor_style());
+        });
         self.sync_current_match(cx);
     }
 
     /// Redraws the current match after gpui-base moved it.
     fn sync_current_match(&mut self, cx: &mut Context<Self>) {
-        let current = current_match(self.input.read(cx));
-        if current != self.current_match {
-            self.current_match = current;
+        let state = self.input.read(cx);
+        let (current, matches) = (current_match(state), matches(state));
+        if current != self.current_match || matches != self.matches {
+            (self.current_match, self.matches) = (current, matches);
             self.apply_decorations(cx);
         }
     }
@@ -500,36 +532,45 @@ impl Editor {
     pub fn set_markdown(&mut self, markdown: bool, cx: &mut Context<Self>) {
         if self.markdown != markdown {
             self.markdown = markdown;
-            self.refresh_headings(cx);
+            self.refresh_syntax(cx);
         }
     }
 
     /// Scans the whole text on every edit, which needs no bookkeeping of which lines an edit
-    /// touched: about 1 ms per MB in a release build, plus 0.2 to 0.3 ms per thousand
-    /// headings to hand the decorations over, so about 4 ms at both limits. Past
-    /// [`HEADING_SCAN_LIMIT`] or [`HEADING_COUNT_LIMIT`] typing would slow down, so headings
-    /// stay plain.
-    fn refresh_headings(&mut self, cx: &mut Context<Self>) {
+    /// touched: a few milliseconds at the limits in a release build. Past
+    /// [`MARKDOWN_SCAN_LIMIT`] typing would slow down, so the text stays plain.
+    fn refresh_syntax(&mut self, cx: &mut Context<Self>) {
         let buffer = self.input.read(cx).text();
-        self.headings = if self.markdown && buffer.len() <= HEADING_SCAN_LIMIT {
-            let marker = HighlightStyle {
-                color: Some(color::heading_marker().into()),
+        self.syntax = if self.markdown && buffer.len() <= MARKDOWN_SCAN_LIMIT {
+            let colored = |color: Rgba| HighlightStyle {
+                color: Some(color.into()),
                 ..HighlightStyle::default()
             };
+            let marker = colored(color::markdown_marker());
             let title = HighlightStyle {
                 font_weight: Some(text::HEADING_WEIGHT),
-                ..HighlightStyle::default()
+                ..colored(color::heading())
             };
-            markdown::headings(buffer.chunks(), HEADING_COUNT_LIMIT)
+            let (code, link) = (colored(color::code()), colored(color::link()));
+            let headings = markdown::headings(buffer.chunks(), HEADING_COUNT_LIMIT)
                 .unwrap_or_default()
                 .into_iter()
-                .flat_map(|heading| {
-                    [
-                        TextDecoration::new(heading.marker, marker),
-                        TextDecoration::new(heading.title, title),
-                    ]
-                })
-                .filter(|decoration| !decoration.range.is_empty())
+                .flat_map(|heading| [(heading.marker, marker), (heading.title, title)]);
+            let marks = markdown::marks(&buffer.to_string(), MARK_COUNT_LIMIT)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(range, kind)| {
+                    let style = match kind {
+                        MarkKind::Marker => marker,
+                        MarkKind::Code => code,
+                        MarkKind::Link => link,
+                    };
+                    (range, style)
+                });
+            headings
+                .chain(marks)
+                .filter(|(range, _)| !range.is_empty())
+                .map(|(range, style)| TextDecoration::new(range, style))
                 .collect()
         } else {
             Vec::new()
@@ -537,20 +578,79 @@ impl Editor {
         self.apply_decorations(cx);
     }
 
-    /// Hands the headings and the current match to gpui-base as one set of decorations.
+    /// Hands the Markdown colors and the search matches to gpui-base as one set of
+    /// decorations. Where two cover the same text, the later one wins.
     fn apply_decorations(&mut self, cx: &mut Context<Self>) {
-        // Most edits in a plain text file have nothing to add or clear.
-        if self.headings.is_empty() && self.current_match.is_none() && !self.decorated {
-            return;
+        let mut decorations = self.syntax.clone();
+        if self.matches.len() <= MATCH_COLOR_LIMIT {
+            let style = HighlightStyle {
+                // Over what Markdown gives an address or a code span, too dim on this.
+                color: Some(color::text().into()),
+                background_color: Some(color::match_bg().into()),
+                ..HighlightStyle::default()
+            };
+            let matches = self.matches.iter().cloned();
+            decorations.extend(matches.map(|range| TextDecoration::new(range, style)));
         }
-        let mut decorations = self.headings.clone();
         if let Some(range) = self.current_match.clone() {
-            let at = decorations.partition_point(|decoration| decoration.range.start < range.start);
-            decorations.insert(at, TextDecoration::new(range, current_match_style()));
+            decorations.push(TextDecoration::new(range, current_match_style()));
+        }
+        // Most edits in a plain text file have nothing to add or clear.
+        if decorations.is_empty() && !self.decorated {
+            return;
         }
         self.decorated = !decorations.is_empty();
         self.input
             .update(cx, |state, cx| state.set_decorations(decorations, cx));
+    }
+
+    /// Enter in a Markdown list starts the next item, and on an item with no text ends the
+    /// list. Returns false when the line is no list item, for a plain line break. The caret
+    /// has to be at the end of its line: a break in the middle only splits the text. A code
+    /// block holds no lists, and with several carets each gets a plain line break.
+    fn continue_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.markdown || self.is_composing(cx) {
+            return false;
+        }
+        self.input.update(cx, |state, cx| {
+            if state.selections().len() != 1 {
+                return false;
+            }
+            let selection = state.selected_range();
+            let caret = selection.end;
+            let text = state.text();
+            let row = text.offset_to_point(caret).row;
+            let start = text.line_start_offset(row);
+            if !selection.is_empty() || caret != start + text.line_len(row) {
+                return false;
+            }
+            // Longer lines are left alone, so a huge one is not copied at every Enter.
+            if caret - start > LIST_LINE_LIMIT {
+                return false;
+            }
+            let enter = markdown::list_enter(&text.slice(start..caret).to_string());
+            // So far down that a code block cannot be told, nothing is taken for a list.
+            if enter.is_some()
+                && (start > MARKDOWN_SCAN_LIMIT
+                    || markdown::in_code_block(&text.slice(0..start).to_string()))
+            {
+                return false;
+            }
+            match enter {
+                Some(markdown::ListEnter::Next(marker)) => {
+                    state.insert(format!("\n{marker}"), window, cx);
+                }
+                Some(markdown::ListEnter::End(marker)) => {
+                    // The range is given rather than selected: undo puts the selection back
+                    // too, and the next letter would then replace the marker.
+                    let range = text.offset_to_offset_utf16(caret - marker)
+                        ..text.offset_to_offset_utf16(caret);
+                    state.replace_text_in_range(Some(range), "", window, cx);
+                }
+                None => return false,
+            }
+            true
+        })
     }
 
     fn refresh_stats(&mut self, cx: &App) {
@@ -574,16 +674,24 @@ fn current_match(state: &TextareaState) -> Option<Range<usize>> {
         .and_then(|index| matcher.matched_ranges().get(index).cloned())
 }
 
-/// Brighter text keeps 4.5:1 over the three layers of selection color under a selected
-/// current match, and the underline, in the same color so it shows on those layers too, tells
-/// it from the other matches without relying on shade.
+/// The matches while the search is open.
+fn matches(state: &TextareaState) -> Rc<Vec<Range<usize>>> {
+    let session = state.search_session();
+    if session.is_active() {
+        session.matcher.matched_ranges()
+    } else {
+        Rc::default()
+    }
+}
+
+/// The underline tells the current match from the others without relying on shade.
 fn current_match_style() -> HighlightStyle {
-    let color = color::current_match_text().into();
     HighlightStyle {
-        color: Some(color),
+        color: Some(color::current_match_text().into()),
+        background_color: Some(color::current_match_bg().into()),
         underline: Some(UnderlineStyle {
             thickness: px(1.),
-            color: Some(color),
+            color: Some(color::current_match_line().into()),
             wavy: false,
         }),
         ..HighlightStyle::default()
@@ -709,6 +817,11 @@ impl Render for Editor {
             .size_full()
             // Escape still reaches the text; the window only listens for it.
             .capture_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(EditorEvent::Escaped)))
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                if !enter.secondary && !enter.shift && this.continue_list(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // The margins look like part of the page, so a click there returns to the text.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 let focus = input.read(cx).focus_handle(cx);

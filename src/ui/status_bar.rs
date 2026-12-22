@@ -11,7 +11,7 @@ use gpui::{
 
 use super::icon;
 use super::tooltip::Tooltip;
-use crate::assets::icon::NOTICE_ERROR;
+use crate::assets::icon::{CHECK, NOTICE_ERROR};
 use crate::theme::{color, size, text};
 
 /// A short message for the left of the status bar.
@@ -20,6 +20,8 @@ pub struct Notice {
     text: SharedString,
     /// Something failed, such as opening or saving a file, so the text takes the error color.
     error: bool,
+    /// What the user asked for is done, which a check mark tells at a glance.
+    done: bool,
 }
 
 impl Notice {
@@ -27,14 +29,26 @@ impl Notice {
         Self {
             text: text.into(),
             error: false,
+            done: false,
+        }
+    }
+
+    pub fn done(text: impl Into<SharedString>) -> Self {
+        Self {
+            done: true,
+            ..Self::info(text)
         }
     }
 
     pub fn error(text: impl Into<SharedString>) -> Self {
         Self {
-            text: text.into(),
             error: true,
+            ..Self::info(text)
         }
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.error
     }
 
     #[cfg(test)]
@@ -101,6 +115,7 @@ pub fn group_digits(value: usize) -> String {
 impl RenderOnce for StatusBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let error = matches!(self.notice, Some(Notice { error: true, .. }));
+        let done = matches!(self.notice, Some(Notice { done: true, .. }));
         // The texts before the first button, such as the counts, give way when the window is
         // narrow: they wrap onto a second line that the bar cuts off, last one first, so the
         // buttons after them stay where they can be clicked. An empty first item holds the
@@ -140,6 +155,9 @@ impl RenderOnce for StatusBar {
                     .when(error, |notice| {
                         notice
                             .child(icon(NOTICE_ERROR, size::ICON).text_color(color::notice_error()))
+                    })
+                    .when(done, |notice| {
+                        notice.child(icon(CHECK, size::ICON).text_color(color::text()))
                     })
                     // A notice too long for the bar ends in "…"; resting the pointer on it
                     // shows the whole of it.

@@ -34,11 +34,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
-    Pixels, Render, Rgba, ScrollHandle, SharedString, Size, Styled as _, Subscription, Svg, Task,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
-    prelude::FluentBuilder, size, svg,
+    Action, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    ParentElement as _, Pixels, Render, Rgba, ScrollHandle, SharedString, Size, Styled as _,
+    Subscription, Svg, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
+    point, prelude::FluentBuilder, size, svg,
 };
 
 use crate::config::ConfigStatus;
@@ -70,6 +70,10 @@ const UNTITLED: &str = "無題";
 const SESSION_SAVE_DELAY: Duration = Duration::from_secs(1);
 /// Transient notices in the status bar disappear after this long.
 const NOTICE_DURATION: Duration = Duration::from_secs(8);
+/// Notices that only confirm what was just asked for, such as a save, go sooner.
+const BRIEF_NOTICE_DURATION: Duration = Duration::from_secs(2);
+/// How many closed files Ctrl+Shift+T can bring back.
+const CLOSED_TABS_KEPT: usize = 20;
 
 actions!(
     memor,
@@ -78,6 +82,7 @@ actions!(
         FocusTree,
         NewTab,
         CloseTab,
+        ReopenTab,
         NextTab,
         PreviousTab,
         OpenFile,
@@ -93,14 +98,32 @@ actions!(
         ZoomIn,
         ZoomOut,
         ResetZoom,
-        ToggleSoftWrap
+        ToggleSoftWrap,
+        OpenConfig
     ]
 );
+
+/// Ctrl+1 to Ctrl+8 select the tab in that place, counted from 0 here; Ctrl+9 the last one.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = memor, no_json)]
+struct SelectTab(usize);
 
 /// One of the built-in SVG icons (see `assets.rs`). An icon takes no color from its parent,
 /// so give it a `text_color`.
 fn icon(path: &'static str, size: Pixels) -> Svg {
     svg().path(path).flex_none().size(size)
+}
+
+/// The line down the left of a selected row, which has to be `relative`. It tells the row from
+/// one under the mouse by more than the shade behind it.
+fn row_accent() -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(crate::theme::size::ROW_ACCENT_WIDTH)
+        .bg(color::accent())
 }
 
 pub fn init(cx: &mut App) {
@@ -113,6 +136,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-t", NewTab, context),
         KeyBinding::new("ctrl-n", NewTab, context),
         KeyBinding::new("ctrl-w", CloseTab, context),
+        KeyBinding::new("ctrl-shift-t", ReopenTab, context),
         KeyBinding::new("ctrl-tab", NextTab, context),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
         KeyBinding::new("ctrl-o", OpenFile, context),
@@ -135,7 +159,16 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl--", ZoomOut, context),
         KeyBinding::new("ctrl-0", ResetZoom, context),
         KeyBinding::new("alt-z", ToggleSoftWrap, context),
+        KeyBinding::new("ctrl-,", OpenConfig, context),
     ]);
+    let digits = [
+        "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
+    ];
+    cx.bind_keys(
+        (digits.into_iter().enumerate())
+            .chain([(usize::MAX, "ctrl-9")])
+            .map(|(index, keys)| KeyBinding::new(keys, SelectTab(index), context)),
+    );
 }
 
 /// Where the window first opens: the default size, shrunk when the screen's work area is too
@@ -224,6 +257,8 @@ struct Tab {
     writing: Rc<Cell<usize>>,
     /// Closing was asked for before the text was loaded; ask again once it is.
     close_requested: bool,
+    /// Closing was asked for while the file was being written; ask again once it is.
+    close_waits: bool,
     /// The file as the text was last read from or written to it. `None` for an untitled tab,
     /// a tab not loaded yet, or unsaved text restored from a session that did not record it.
     disk: Option<FileStamp>,
@@ -246,6 +281,8 @@ enum External {
 /// Put off until the running check of files ends (see `MemorWindow::checking`).
 enum AfterCheck {
     CloseTab(String),
+    /// One of several closed at once, which stays if it has become unsaved.
+    SettleTab(String),
     CloseWindow,
 }
 
@@ -299,6 +336,7 @@ impl Tab {
             last_save: 0,
             writing: Rc::default(),
             close_requested: false,
+            close_waits: false,
             disk: None,
             disk_since: 0,
             external: None,
@@ -370,6 +408,8 @@ pub struct MemorWindow {
     other_sidebar_open: bool,
     /// Vault mode's root folder; `None` in Notepad mode.
     vault_root: Option<PathBuf>,
+    /// Which files the tree, Ctrl+P and the Vault search list.
+    file_filter: workspace::FileFilter,
     tree: Option<Tree>,
     /// The sidebar has just opened, so the tree reads its folders again.
     tree_stale: bool,
@@ -388,6 +428,8 @@ pub struct MemorWindow {
     encoding_menu: Option<(Entity<EncodingMenu>, Subscription)>,
     /// The tree's menu, while it is open.
     tree_menu: Option<(Entity<TreeMenu>, Subscription)>,
+    /// A tab's menu, while it is open.
+    tab_menu: Option<(Entity<TreeMenu>, Subscription)>,
     /// The item being renamed from the tree, and its new path, from the moment the new name
     /// is sent to the disk until its tabs follow it. Saves of files at or inside either
     /// wait, and so does closing the window, which would record the tabs under the old name.
@@ -414,6 +456,8 @@ pub struct MemorWindow {
     /// Stops the scan in flight when a newer one starts.
     vault_scan: Option<Arc<AtomicBool>>,
     tabs: Vec<Tab>,
+    /// Files whose tabs were closed in this run, the latest last, for Ctrl+Shift+T.
+    closed_tabs: Vec<PathBuf>,
     active: usize,
     tab_scroll: ScrollHandle,
     soft_wrap: bool,
@@ -434,6 +478,11 @@ pub struct MemorWindow {
     standing_notice: Option<Notice>,
     notice: Option<Notice>,
     notice_timer: Option<Task<()>>,
+    /// Counts the times a tab was picked or a file asked for, so that a file read slowly does
+    /// not come up over what was picked since.
+    pick_serial: u64,
+    /// Counts the notices shown, to tell which came first.
+    notice_serial: u64,
     /// Folder for the next open or save dialog.
     last_dir: Option<PathBuf>,
     /// Numbers saves in the order their text was taken, across all tabs.
@@ -567,6 +616,7 @@ impl MemorWindow {
             sidebar_grab: Rc::default(),
             other_sidebar_open: vault_root.is_none(),
             vault_root,
+            file_filter: workspace::FileFilter::new(&boot.config.files.extensions),
             tree: None,
             tree_stale: true,
             tree_reads: 0,
@@ -577,6 +627,7 @@ impl MemorWindow {
             go_to_line: None,
             encoding_menu: None,
             tree_menu: None,
+            tab_menu: None,
             renaming: None,
             trashing: None,
             close_after_file_op: false,
@@ -587,6 +638,7 @@ impl MemorWindow {
             vault_files: None,
             vault_scan: None,
             tabs: Vec::new(),
+            closed_tabs: Vec::new(),
             active: 0,
             tab_scroll: ScrollHandle::new(),
             soft_wrap: boot.config.editor.soft_wrap,
@@ -600,6 +652,8 @@ impl MemorWindow {
             standing_notice,
             notice: None,
             notice_timer: None,
+            pick_serial: 0,
+            notice_serial: 0,
             last_dir: None,
             save_serial: 0,
             written: Arc::default(),
@@ -637,7 +691,7 @@ impl MemorWindow {
         }
         for (path, result) in boot.cli_files {
             match result {
-                Ok(decoded) => this.add_file_tab(path, decoded, window, cx),
+                Ok(decoded) => this.add_file_tab(path, decoded, false, window, cx),
                 Err(error) => this.show_open_error(&path, &error, cx),
             }
         }
@@ -656,9 +710,18 @@ impl MemorWindow {
     // ---- notices ------------------------------------------------------------------------
 
     fn show_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        self.show_notice_for(notice, NOTICE_DURATION, cx);
+    }
+
+    fn show_brief_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.show_notice_for(Notice::done(text), BRIEF_NOTICE_DURATION, cx);
+    }
+
+    fn show_notice_for(&mut self, notice: Notice, duration: Duration, cx: &mut Context<Self>) {
         self.notice = Some(notice);
+        self.notice_serial += 1;
         self.notice_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(NOTICE_DURATION).await;
+            cx.background_executor().timer(duration).await;
             this.update(cx, |this, cx| {
                 this.notice = None;
                 cx.notify();
@@ -876,8 +939,12 @@ impl Render for MemorWindow {
                     ))
                     .into(),
                 );
-                status
-                    .push(SharedString::from(format!("{} 文字", group_digits(stats.chars))).into());
+                let chars = group_digits(stats.chars);
+                let chars = match editor.selected_chars(cx) {
+                    0 => format!("{chars} 文字"),
+                    selected => format!("{chars} 文字中 {} 文字を選択", group_digits(selected)),
+                };
+                status.push(SharedString::from(chars).into());
                 status.push(SharedString::from(format!("{} 行", group_digits(stats.lines))).into());
                 // The zoom shows only when it is not 100%, as a way back from a stray Ctrl+wheel.
                 if theme.zoom != crate::theme::zoom::DEFAULT {
@@ -930,6 +997,9 @@ impl Render for MemorWindow {
             .map(|tab| TabItem {
                 id: SharedString::from(&tab.id),
                 title: tab.title(),
+                // The label would come up over the tab's own menu.
+                path: (tab.path.as_deref().filter(|_| self.tree_menu.is_none()))
+                    .map(|path| SharedString::from(path.to_string_lossy().into_owned())),
                 dirty: tab.dirty,
             })
             .collect();
@@ -980,6 +1050,14 @@ impl Render for MemorWindow {
                     this.update(cx, |this, cx| this.request_close_tab(index, window, cx));
                 }
             })
+            .on_context_menu({
+                let this = this.clone();
+                move |index, position, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.open_tab_menu(index, position, window, cx)
+                    });
+                }
+            })
             .on_new({
                 let this = this.clone();
                 move |window, cx| {
@@ -997,6 +1075,8 @@ impl Render for MemorWindow {
                 Ok(list) => Sidebar::new(title, Vec::<SharedString>::new()).body(list),
                 Err(message) => Sidebar::new(title, message.iter().copied()),
             }
+            // Without a Vault, the folder of the open file is what the tree shows.
+            .open_button(!vault && self.tree.is_none())
             .when(can_create, |sidebar| {
                 let note = this.clone();
                 let folder = this.clone();
@@ -1106,6 +1186,8 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::focus_tree))
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::close_active_tab))
+            .on_action(cx.listener(Self::reopen_tab))
+            .on_action(cx.listener(Self::select_tab_at))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::open_file))
@@ -1122,6 +1204,7 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))
             .on_action(cx.listener(Self::toggle_soft_wrap))
+            .on_action(cx.listener(Self::open_config))
             // Files dropped anywhere on the window open in tabs, in the order given.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx);
@@ -1172,6 +1255,7 @@ impl Render for MemorWindow {
             .children(self.go_to_line.as_ref().map(|(view, _)| view.clone()))
             .children(self.encoding_menu.as_ref().map(|(view, _)| view.clone()))
             .children(self.tree_menu.as_ref().map(|(view, _)| view.clone()))
+            .children(self.tab_menu.as_ref().map(|(view, _)| view.clone()))
             // Last, so a press there only resizes the window, even with a layer open. Not during
             // a drag: a tab or a file let go there must still land.
             .children(

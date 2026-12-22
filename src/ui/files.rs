@@ -7,6 +7,7 @@ use std::sync::PoisonError;
 use gpui::{PathPromptOptions, PromptButton, PromptLevel};
 
 use super::*;
+use crate::config::config_path;
 use crate::document::{self, DiskState, Encoding, GuardedWriteError, Unencodable};
 use crate::markdown;
 
@@ -56,14 +57,21 @@ impl MemorWindow {
             return;
         }
         let default_line_ending = self.default_line_ending;
+        // Once something else is picked while a file is read, the user is typing there, so the
+        // rest open without taking the keys.
+        self.pick_serial += 1;
+        let mut pick = self.pick_serial;
         cx.spawn_in(window, async move |this, cx| {
             // The session changes only when a tab opens or another one is selected.
             let mut changed = false;
             for path in paths {
                 let Ok(already_open) = this.update_in(cx, |this, window, cx| {
                     let index = this.index_of_path(&path)?;
-                    let switched = index != this.active;
-                    this.activate(index, window, cx);
+                    let switched = index != this.active && this.pick_serial == pick;
+                    if this.pick_serial == pick {
+                        this.activate(index, window, cx);
+                        pick = this.pick_serial;
+                    }
                     Some(switched)
                 }) else {
                     return;
@@ -79,14 +87,20 @@ impl MemorWindow {
                     })
                     .await;
                 let opened = this.update_in(cx, |this, window, cx| {
+                    let behind = this.pick_serial != pick;
                     match result {
                         Ok(decoded) => {
-                            this.add_file_tab(path, decoded, window, cx);
+                            this.add_file_tab(path, decoded, behind, window, cx);
                             changed = true;
                         }
                         Err(error) => this.show_open_error(&path, &error, cx),
                     }
-                    this.activate(this.active, window, cx);
+                    if behind {
+                        cx.notify();
+                    } else {
+                        this.activate(this.active, window, cx);
+                        pick = this.pick_serial;
+                    }
                 });
                 if opened.is_err() {
                     return;
@@ -100,14 +114,60 @@ impl MemorWindow {
     }
 
     pub(super) fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.tabs.get(self.active).map(|tab| tab.id.clone()) {
-            self.save_tab(&id, false, window, cx).detach();
-        }
+        self.save_and_tell(false, window, cx);
     }
 
     pub(super) fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.tabs.get(self.active).map(|tab| tab.id.clone()) {
-            self.save_tab(&id, true, window, cx).detach();
+        self.save_and_tell(true, window, cx);
+    }
+
+    /// Saves the selected tab and says so: the unsaved dot going is easy to miss, and there is
+    /// no dot to go when Ctrl+S is pressed again to be sure.
+    fn save_and_tell(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.get(self.active).map(|tab| tab.id.clone()) else {
+            return;
+        };
+        let notices = self.notice_serial;
+        let saving = self.save_tab(&id, save_as, window, cx);
+        cx.spawn(async move |this, cx| {
+            if !saving.await {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                // What failed while this was being saved matters more.
+                let failed = this.notice.as_ref().is_some_and(Notice::is_error);
+                if failed && this.notice_serial != notices {
+                    return;
+                }
+                let index = this.index_of(&id);
+                let path = index.and_then(|index| this.tabs[index].path.as_deref());
+                let config = config_path().map(|config| path_key(&config));
+                if path.is_some() && path.map(path_key) == config {
+                    this.show_notice(
+                        Notice::done("保存しました。設定は、memoRを起動し直すと反映されます。"),
+                        cx,
+                    );
+                } else if let Some(path) = path.filter(|_| index != Some(this.active)) {
+                    let text = format!("「{}」を保存しました。", file_label(path));
+                    this.show_brief_notice(text, cx);
+                } else {
+                    this.show_brief_notice("保存しました。", cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ctrl+,: opens config.toml in a tab, as memoR has no settings screen.
+    pub(super) fn open_config(
+        &mut self,
+        _: &OpenConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = config_path() {
+            self.open_paths(vec![path], window, cx);
         }
     }
 
@@ -491,10 +551,14 @@ impl MemorWindow {
         let key = path_key(path);
         let may_close = self.index_of(id).is_some() && self.native_dialogs.get() == 0;
         let mut stale = Vec::new();
-        for tab in &self.tabs {
+        for index in 0..self.tabs.len() {
+            let tab = &self.tabs[index];
             if tab.id == id || tab.path.as_deref().map(path_key).as_deref() != Some(&key) {
                 continue;
             }
+            // Text the IME is still converting does not make the tab unsaved by itself.
+            self.finish_composing(index, window, cx);
+            let tab = &self.tabs[index];
             if may_close && !tab.dirty && tab.writing.get() == 0 {
                 stale.push(tab.id.clone());
             } else {

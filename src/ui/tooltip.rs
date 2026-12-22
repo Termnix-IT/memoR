@@ -33,13 +33,14 @@ impl Tooltip {
     /// just below the pointer, where it would cover the lower half of the bar and the tab
     /// names there; this one starts below the bar.
     pub(super) fn below_tab_bar(
-        text: &'static str,
+        text: impl Into<SharedString>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let text = text.into();
         move |window, cx| {
             let drop = (size::TAB_BAR_HEIGHT + size::MENU_OFFSET - window.mouse_position().y)
                 .max(Pixels::ZERO);
             cx.new(|_| Tooltip {
-                text: text.into(),
+                text: text.clone(),
                 lift: Pixels::ZERO,
                 drop,
             })
@@ -74,9 +75,9 @@ impl Render for Tooltip {
             .text_size(text::UI_SMALL)
             // As bright as the text, which the tooltip may lie over.
             .text_color(color::text())
-            .bg(color::chrome_bg())
+            .bg(color::popup_bg())
             .border_1()
-            .border_color(color::border())
+            .border_color(color::popup_border())
             .rounded(size::BUTTON_RADIUS)
             .px(size::TOOLTIP_PADDING_X)
             .py(size::TOOLTIP_PADDING_Y)

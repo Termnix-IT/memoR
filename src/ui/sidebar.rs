@@ -12,9 +12,9 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
-use super::icon;
 use super::tab_bar::{ClickHandler, icon_button, sidebar_toggle_icon, title_row_min_width};
 use super::title_bar::{self, drag_area};
+use super::{OpenFile, icon};
 use crate::assets::icon::{FILE_ADD, FOLDER_ADD, VAULT};
 use crate::theme::{color, size, text};
 
@@ -27,6 +27,8 @@ pub struct Sidebar {
     /// Shown when there is nothing to list. Each phrase wraps as a unit, so Japanese text
     /// breaks between phrases instead of in the middle of a word.
     empty_message: Vec<SharedString>,
+    /// Under the message, a button that asks for a file to open.
+    open_button: bool,
     body: Option<AnyElement>,
     on_toggle: Option<ClickHandler>,
     /// The tree shows the Vault, so the header marks its name as the Vault's.
@@ -51,6 +53,7 @@ impl Sidebar {
         Self {
             title,
             empty_message: empty_message.into_iter().map(Into::into).collect(),
+            open_button: false,
             body: None,
             on_toggle: None,
             vault: false,
@@ -113,6 +116,11 @@ impl Sidebar {
         self
     }
 
+    pub fn open_button(mut self, shown: bool) -> Self {
+        self.open_button = shown;
+        self
+    }
+
     /// Shown instead of the message.
     pub fn body(mut self, body: AnyElement) -> Self {
         self.body = Some(body);
@@ -170,7 +178,9 @@ impl RenderOnce for Sidebar {
                             .items_center()
                             .gap(size::TREE_ICON_GAP)
                             .when(self.vault, |name| {
-                                name.child(icon(VAULT, size::ICON).text_color(color::text_muted()))
+                                name.child(
+                                    icon(VAULT, size::ICON).text_color(color::markdown_icon()),
+                                )
                             })
                             .child(
                                 div()
@@ -233,11 +243,31 @@ impl RenderOnce for Sidebar {
                                     self.empty_message
                                         .into_iter()
                                         .map(|phrase| div().whitespace_nowrap().child(phrase)),
-                                ),
+                                )
+                                .when(self.open_button, |message| {
+                                    message.child(div().w_full().pt_3().flex().child(open_button()))
+                                }),
                         ),
                     }),
             )
     }
+}
+
+/// Does what Ctrl+O does, for those who look for something to click.
+fn open_button() -> impl IntoElement {
+    div()
+        .id("open-file")
+        .h(size::BUTTON_HEIGHT)
+        .px(size::BUTTON_PADDING_X)
+        .flex()
+        .items_center()
+        .rounded(size::BUTTON_RADIUS)
+        .cursor_pointer()
+        .text_color(color::text())
+        .bg(color::button())
+        .hover(|button| button.bg(color::button_hover()))
+        .child("ファイルを開く")
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFile), cx))
 }
 
 /// The width the sidebar takes beside the text: the width chosen by dragging its edge,

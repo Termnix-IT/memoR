@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::document::{self, LineEnding};
+use crate::workspace::FileFilter;
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -13,6 +14,7 @@ pub struct Config {
     pub appearance: Appearance,
     pub editor: EditorConfig,
     pub vault: VaultConfig,
+    pub files: FilesConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -60,6 +62,22 @@ pub struct VaultConfig {
     pub root_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FilesConfig {
+    /// The kinds of file the sidebar, Ctrl+P and the Vault search list (see
+    /// `workspace::FileFilter`).
+    pub extensions: Vec<String>,
+}
+
+impl Default for FilesConfig {
+    fn default() -> Self {
+        Self {
+            extensions: ["txt", "md", "markdown", "log"].map(String::from).into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConfigStatus {
     /// Read from an existing file.
@@ -90,6 +108,9 @@ default_line_ending = "crlf"   # "crlf" または "lf"
 [vault]
 enabled = false
 root_path = ""   # 例: 'D:\Notes'（\を含むパスは'で囲みます）
+
+[files]
+extensions = ["txt", "md", "markdown", "log"]   # サイドバー、Ctrl+P、全文検索に出すファイルの拡張子。["*"]にすると、すべてのファイルを出します
 "#;
 
 /// `%APPDATA%\memoR\config.toml`, or `None` when `APPDATA` is not set.
@@ -147,6 +168,14 @@ impl Config {
         a.font_size = clamp_or(a.font_size, 8.0, 48.0, defaults.font_size);
         a.line_height = clamp_or(a.line_height, 1.0, 3.0, defaults.line_height);
         a.editor_max_width = clamp_or(a.editor_max_width, 320.0, 4000.0, defaults.editor_max_width);
+        // An empty list would hide every file without a sign of why, and so would one of
+        // blanks, which name no extension.
+        self.files
+            .extensions
+            .retain(|extension| !FileFilter::is_blank(extension));
+        if self.files.extensions.is_empty() {
+            self.files = FilesConfig::default();
+        }
     }
 }
 
@@ -195,6 +224,17 @@ mod tests {
         assert!(config.vault.enabled);
         assert_eq!(config.vault.root_path, "D:\\Notes");
         assert_eq!(config.appearance, Appearance::default());
+        assert_eq!(config.files, FilesConfig::default());
+    }
+
+    #[test]
+    fn an_empty_list_of_extensions_takes_the_default() {
+        let config = parse(b"[files]\nextensions = []\n").unwrap();
+        assert_eq!(config.files, FilesConfig::default());
+        let config = parse(b"[files]\nextensions = ['', ' ', '.', '*.']\n").unwrap();
+        assert_eq!(config.files.extensions, FilesConfig::default().extensions);
+        let config = parse(b"[files]\nextensions = ['org', '']\n").unwrap();
+        assert_eq!(config.files.extensions, ["org"]);
     }
 
     #[test]

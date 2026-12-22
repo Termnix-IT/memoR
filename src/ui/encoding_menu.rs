@@ -388,7 +388,7 @@ impl EncodingMenu {
             .flex()
             .gap(size::SEGMENT_INSET)
             .border_1()
-            .border_color(color::menu_border())
+            .border_color(color::popup_border())
             .rounded(size::BUTTON_RADIUS + size::SEGMENT_INSET)
             .children(segments)
             .into_any_element()
@@ -419,7 +419,7 @@ impl EncodingMenu {
                 cx.emit(EncodingMenuEvent::Picked(this.action, encoding))
             }))
             .child(div().flex_none().size(size::ICON).when(checked, |mark| {
-                mark.child(icon(CHECK, size::ICON).text_color(color::text()))
+                mark.child(icon(CHECK, size::ICON).text_color(color::accent()))
             }))
             .child(encoding.label())
             .into_any_element()
@@ -476,9 +476,9 @@ impl Render for EncodingMenu {
                     .p(size::MENU_PADDING)
                     .flex()
                     .flex_col()
-                    .bg(color::chrome_bg())
+                    .bg(color::popup_bg())
                     .border_1()
-                    .border_color(color::menu_border())
+                    .border_color(color::popup_border())
                     .rounded(size::MENU_RADIUS)
                     .text_size(text::UI)
                     .text_color(color::text())
@@ -495,7 +495,7 @@ impl Render for EncodingMenu {
                         div()
                             .h(size::BORDER)
                             .mb(size::MENU_PADDING)
-                            .bg(color::border()),
+                            .bg(color::popup_border()),
                     )
                     // Room for every row in both lists, so the list keeps its height and the
                     // switch stays under the pointer when it changes lists.

@@ -9,6 +9,9 @@ use crate::session::SessionFile;
 use editor::EditorEvent;
 use files::path_key;
 
+/// How often a tab waiting to close looks whether its file has been written.
+const WRITING_POLL: Duration = Duration::from_millis(30);
+
 impl MemorWindow {
     fn new_tab_id(&mut self) -> String {
         let millis = std::time::SystemTime::now()
@@ -192,15 +195,19 @@ impl MemorWindow {
 
     /// Opens a file that was just read. Reuses the active tab if it is an empty untitled one,
     /// the way Notepad replaces its blank document.
+    /// `behind` adds the tab last and leaves the selected one selected.
     pub(super) fn add_file_tab(
         &mut self,
         path: PathBuf,
         decoded: Decoded,
+        behind: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(index) = self.index_of_path(&path) {
-            self.active = index;
+            if !behind {
+                self.active = index;
+            }
             return;
         }
         self.last_dir = path.parent().map(Path::to_path_buf);
@@ -211,6 +218,10 @@ impl MemorWindow {
         let body = self.ready_body(&id, Some(&path), &decoded.text, 0, window, cx);
         let mut tab = Tab::new(id, Some(path), decoded.encoding, decoded.line_ending, body);
         tab.take_format(&decoded, self.save_serial);
+        if behind {
+            self.tabs.push(tab);
+            return;
+        }
         let reuse = self.tabs.get(self.active).is_some_and(|tab| {
             tab.path.is_none()
                 && !tab.dirty
@@ -236,6 +247,7 @@ impl MemorWindow {
             return;
         }
         self.active = index;
+        self.pick_serial += 1;
         self.tab_scroll.scroll_to_item(index);
         self.start_loading(index, window, cx);
         self.focus_active(window, cx);
@@ -445,6 +457,40 @@ impl MemorWindow {
         }
     }
 
+    pub(super) fn select_tab_at(
+        &mut self,
+        action: &SelectTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self.tabs.len().saturating_sub(1);
+        // Ctrl+9 is the last tab; a number past the last one selects nothing.
+        let index = if action.0 == usize::MAX {
+            last
+        } else {
+            action.0
+        };
+        if index <= last {
+            self.select_tab(index, window, cx);
+        }
+    }
+
+    /// Ctrl+Shift+T: opens the file whose tab was closed last. One opened again since is
+    /// passed over.
+    pub(super) fn reopen_tab(
+        &mut self,
+        _: &ReopenTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        while let Some(path) = self.closed_tabs.pop() {
+            if self.index_of_path(&path).is_none() {
+                self.open_paths(vec![path], window, cx);
+                return;
+            }
+        }
+    }
+
     pub(super) fn close_active_tab(
         &mut self,
         _: &CloseTab,
@@ -452,6 +498,95 @@ impl MemorWindow {
         cx: &mut Context<Self>,
     ) {
         self.request_close_tab(self.active, window, cx);
+    }
+
+    /// Closes the tabs whose index `which` picks, leaving those with unsaved text open: one
+    /// question after another about tabs out of view would be easy to answer wrongly.
+    pub(super) fn close_tabs(
+        &mut self,
+        which: impl Fn(usize) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = (self.tabs.iter().enumerate()).filter(|(index, _)| which(*index));
+        let picked: Vec<String> = picked.map(|(_, tab)| tab.id.clone()).collect();
+        for id in picked {
+            self.close_clean_tab(id, window, cx);
+        }
+    }
+
+    /// Closes one of several tabs closed at once. A check or a save still running may leave it
+    /// unsaved, so what becomes of it is decided when that ends.
+    pub(super) fn close_clean_tab(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.index_of(&id) else {
+            return;
+        };
+        // A tab stays marked unsaved until its text is written.
+        if self.tabs[index].writing.get() > 0 {
+            self.once_written(index, window, cx, move |this, window, cx| {
+                this.close_clean_tab(id, window, cx);
+            });
+            return;
+        }
+        self.finish_composing(index, window, cx);
+        let tab = &self.tabs[index];
+        if tab.dirty || matches!(tab.body, Body::Unreadable) {
+            // A failure, such as of the save waited for, says why the tab is still there.
+            if !self.notice.as_ref().is_some_and(Notice::is_error) {
+                self.show_notice(
+                    Notice::info("未保存の変更があるタブは、閉じずに残しました。"),
+                    cx,
+                );
+            }
+        } else if self.waits_for_check(tab) {
+            self.after_check.push(AfterCheck::SettleTab(id));
+        } else {
+            self.request_close_tab(index, window, cx);
+        }
+    }
+
+    /// Calls `then` once the saves writing the tab's file are done, and any question they or
+    /// another tab ask is answered. A tab already waiting is left to wait as it was asked to.
+    fn once_written(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let tab = &mut self.tabs[index];
+        if std::mem::replace(&mut tab.close_waits, true) {
+            return;
+        }
+        let (id, writing) = (tab.id.clone(), tab.writing.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            // Twice in a row, as an answer may set the save writing again a moment later.
+            let mut quiet = 0;
+            while quiet < 2 {
+                cx.background_executor().timer(WRITING_POLL).await;
+                let Ok(asking) = cx.update(|window, _| window.has_active_prompt()) else {
+                    return;
+                };
+                quiet = if asking || writing.get() > 0 {
+                    0
+                } else {
+                    quiet + 1
+                };
+            }
+            this.update_in(cx, |this, window, cx| {
+                if let Some(index) = this.index_of(&id) {
+                    this.tabs[index].close_waits = false;
+                    then(this, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Closes a tab, asking first if it has unsaved changes.
@@ -467,6 +602,17 @@ impl MemorWindow {
         let (id, title) = (tab.id.clone(), tab.title());
         if matches!(tab.body, Body::Unreadable) {
             self.close_unreadable_tab(id, window, cx);
+            return;
+        }
+        if tab.writing.get() > 0 {
+            // The save may find the file changed by another program, which would leave this
+            // text only in the tab. The tab may also be on its way to another file, and
+            // saving it again now would write to the old one.
+            self.once_written(index, window, cx, move |this, window, cx| {
+                if let Some(index) = this.index_of(&id) {
+                    this.request_close_tab(index, window, cx);
+                }
+            });
             return;
         }
         if self.waits_for_check(tab) {
@@ -567,7 +713,12 @@ impl MemorWindow {
         let Some(index) = self.index_of(id) else {
             return;
         };
-        self.tabs.remove(index);
+        if let Some(path) = self.tabs.remove(index).path {
+            self.closed_tabs.push(path);
+            if self.closed_tabs.len() > CLOSED_TABS_KEPT {
+                self.closed_tabs.remove(0);
+            }
+        }
         if self.tabs.is_empty() {
             // Closing the last tab closes the window, as in browsers. The blank tab keeps the
             // window usable if closing is cancelled, and is what the next launch restores.

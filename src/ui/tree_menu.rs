@@ -1,13 +1,14 @@
 //! The menu that opens from the tree: a right click on an item or between the items, or
-//! Shift+F10 and the menu key while the tree has the focus.
+//! Shift+F10 and the menu key while the tree has the focus. A right click on a tab opens the
+//! same kind of menu with the tab's own items.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
     Point, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored,
-    div, prelude::FluentBuilder, px,
+    div, point, prelude::FluentBuilder, px,
 };
 
 use super::MemorWindow;
@@ -23,50 +24,83 @@ pub(super) struct MenuTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TreeAction {
+pub(super) enum MenuAction {
     NewNote,
     NewFolder,
     Rename,
     Trash,
+    CloseTab,
+    CloseOtherTabs,
+    CloseTabsToTheRight,
+    CopyPath,
+    Reveal,
 }
 
-impl TreeAction {
+impl MenuAction {
     fn label(self) -> &'static str {
         match self {
-            TreeAction::NewNote => "新しいノート",
-            TreeAction::NewFolder => "新しいフォルダ",
-            TreeAction::Rename => "名前の変更",
-            TreeAction::Trash => "ごみ箱へ移動",
+            MenuAction::NewNote => "新しいノート",
+            MenuAction::NewFolder => "新しいフォルダ",
+            MenuAction::Rename => "名前の変更",
+            MenuAction::Trash => "ごみ箱へ移動",
+            MenuAction::CloseTab => "タブを閉じる",
+            MenuAction::CloseOtherTabs => "ほかのタブを閉じる",
+            MenuAction::CloseTabsToTheRight => "右側のタブを閉じる",
+            MenuAction::CopyPath => "パスをコピー",
+            MenuAction::Reveal => "エクスプローラーで表示",
         }
     }
 
-    /// The key that does the same in the tree.
+    /// The key that does the same where the menu opened.
     fn key(self) -> Option<&'static str> {
         match self {
-            TreeAction::Rename => Some("F2"),
-            TreeAction::Trash => Some("Delete"),
-            TreeAction::NewNote | TreeAction::NewFolder => None,
+            MenuAction::Rename => Some("F2"),
+            MenuAction::Trash => Some("Delete"),
+            MenuAction::CloseTab => Some("Ctrl+W"),
+            _ => None,
         }
     }
 }
 
-/// What the menu offers: making items always, and renaming and trashing on an item.
-fn actions(on_item: bool) -> Vec<TreeAction> {
-    let mut actions = vec![TreeAction::NewNote, TreeAction::NewFolder];
+/// What the tree's menu offers, in groups with a line between them: making items always, and
+/// the rest on an item.
+fn tree_groups(on_item: bool) -> Vec<Vec<MenuAction>> {
+    let mut groups = vec![vec![MenuAction::NewNote, MenuAction::NewFolder]];
     if on_item {
-        actions.extend([TreeAction::Rename, TreeAction::Trash]);
+        groups.push(vec![MenuAction::CopyPath, MenuAction::Reveal]);
+        groups.push(vec![MenuAction::Rename]);
+        // By itself, so a click meant for the name does not land on it.
+        groups.push(vec![MenuAction::Trash]);
     }
-    actions
+    groups
+}
+
+/// What the menu of the tab at `index` offers: only what has something to act on.
+fn tab_groups(index: usize, tabs: usize, has_file: bool) -> Vec<Vec<MenuAction>> {
+    let mut close = vec![MenuAction::CloseTab];
+    if tabs > 1 {
+        close.push(MenuAction::CloseOtherTabs);
+    }
+    if index + 1 < tabs {
+        close.push(MenuAction::CloseTabsToTheRight);
+    }
+    let mut groups = vec![close];
+    if has_file {
+        groups.push(vec![MenuAction::CopyPath, MenuAction::Reveal]);
+    }
+    groups
 }
 
 pub(super) enum TreeMenuEvent {
-    Picked(TreeAction),
+    Picked(MenuAction),
     Dismissed,
 }
 
 pub(super) struct TreeMenu {
     focus: FocusHandle,
-    actions: Vec<TreeAction>,
+    actions: Vec<MenuAction>,
+    /// The first rows of the groups after the first, each with a line above it.
+    group_starts: Vec<usize>,
     /// The row Enter picks. A menu opened with the mouse starts with none, as in Windows.
     selected: Option<usize>,
     /// Where the menu's top-left corner goes, in window coordinates.
@@ -84,19 +118,26 @@ impl Focusable for TreeMenu {
 
 impl TreeMenu {
     fn new(
-        on_item: bool,
+        groups: Vec<Vec<MenuAction>>,
         position: Point<Pixels>,
         from_keys: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let group_starts = (groups.iter())
+            .scan(0, |next, group| {
+                *next += group.len();
+                Some(*next)
+            })
+            .collect();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         // Focus moving elsewhere (a shortcut, a click in the editor) closes it.
         let blur = cx.on_blur(&focus, window, |_, _, cx| cx.emit(TreeMenuEvent::Dismissed));
         Self {
             focus,
-            actions: actions(on_item),
+            actions: groups.concat(),
+            group_starts,
             selected: from_keys.then_some(0),
             position,
             _blur: blur,
@@ -105,7 +146,7 @@ impl TreeMenu {
 
     /// Whether the menu is on an item, rather than on the whole tree.
     pub(super) fn on_item(&self) -> bool {
-        self.actions.contains(&TreeAction::Rename)
+        self.actions.contains(&MenuAction::Rename)
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -149,7 +190,7 @@ impl TreeMenu {
         cx.stop_propagation();
     }
 
-    fn row(&self, at: usize, action: TreeAction, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, at: usize, action: MenuAction, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id(action.label())
             .h(size::MENU_ROW_HEIGHT)
@@ -192,13 +233,12 @@ impl Render for TreeMenu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows: Vec<AnyElement> = Vec::new();
         for (at, action) in self.actions.clone().into_iter().enumerate() {
-            // Making items apart from changing the one the menu is on.
-            if action == TreeAction::Rename {
+            if self.group_starts.contains(&at) {
                 rows.push(
                     div()
                         .h(size::BORDER)
                         .my(size::MENU_PADDING)
-                        .bg(color::border())
+                        .bg(color::popup_border())
                         .into_any_element(),
                 );
             }
@@ -232,9 +272,9 @@ impl Render for TreeMenu {
                             .p(size::MENU_PADDING)
                             .flex()
                             .flex_col()
-                            .bg(color::chrome_bg())
+                            .bg(color::popup_bg())
                             .border_1()
-                            .border_color(color::menu_border())
+                            .border_color(color::popup_border())
                             .rounded(size::MENU_RADIUS)
                             .text_size(text::UI)
                             .text_color(color::text())
@@ -264,7 +304,8 @@ impl MemorWindow {
         }
         self.tree_focus.focus(window, cx);
         let on_item = target.is_some();
-        let view = cx.new(|cx| TreeMenu::new(on_item, position, from_keys, window, cx));
+        let view =
+            cx.new(|cx| TreeMenu::new(tree_groups(on_item), position, from_keys, window, cx));
         let subscription =
             cx.subscribe_in(
                 &view,
@@ -293,16 +334,82 @@ impl MemorWindow {
         cx.notify();
     }
 
+    /// Opens the menu of the tab at `index`, which is selected first, so it is plain which
+    /// tab the menu acts on.
+    pub(super) fn open_tab_menu(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_prompt() || index >= self.tabs.len() {
+            return;
+        }
+        self.select_tab(index, window, cx);
+        let tab = &self.tabs[index];
+        let id = tab.id.clone();
+        // Below the bar, so the menu leaves the tab's name in view.
+        let position = point(position.x, position.y.max(size::TAB_BAR_HEIGHT));
+        let groups = tab_groups(index, self.tabs.len(), tab.path.is_some());
+        let view = cx.new(|cx| TreeMenu::new(groups, position, false, window, cx));
+        let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+            this.close_tab_menu(window, cx);
+            let TreeMenuEvent::Picked(action) = *event else {
+                return;
+            };
+            let Some(index) = this.index_of(&id) else {
+                return;
+            };
+            match action {
+                MenuAction::CloseTab => this.request_close_tab(index, window, cx),
+                MenuAction::CloseOtherTabs => this.close_tabs(|at| at != index, window, cx),
+                MenuAction::CloseTabsToTheRight => this.close_tabs(|at| at > index, window, cx),
+                _ => {
+                    // Read now: a save under another name may have ended since.
+                    let path = this.tabs[index].path.clone();
+                    this.run_path_action(action, path.as_deref(), cx);
+                }
+            }
+        });
+        self.tab_menu = Some((view, subscription));
+        cx.notify();
+    }
+
+    fn close_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((view, _)) = self.tab_menu.take() else {
+            return;
+        };
+        if window.focused(cx).is_none() || view.read(cx).focus.is_focused(window) {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn run_path_action(&mut self, action: MenuAction, path: Option<&Path>, cx: &mut Context<Self>) {
+        let Some(path) = path else {
+            return;
+        };
+        match action {
+            MenuAction::CopyPath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                self.show_brief_notice("パスをコピーしました。", cx);
+            }
+            MenuAction::Reveal => cx.reveal_path(path),
+            _ => {}
+        }
+    }
+
     fn run_tree_action(
         &mut self,
-        action: TreeAction,
+        action: MenuAction,
         target: Option<MenuTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match (action, target) {
-            (TreeAction::NewNote | TreeAction::NewFolder, target) => {
-                let kind = if action == TreeAction::NewNote {
+            (MenuAction::NewNote | MenuAction::NewFolder, target) => {
+                let kind = if action == MenuAction::NewNote {
                     EntryKind::File
                 } else {
                     EntryKind::Dir
@@ -320,13 +427,15 @@ impl MemorWindow {
                     self.start_new(kind, parent, window, cx);
                 }
             }
-            (TreeAction::Rename, Some(target)) => {
+            (MenuAction::Rename, Some(target)) => {
                 self.start_rename(target.path, target.kind, window, cx)
             }
-            (TreeAction::Trash, Some(target)) => {
+            (MenuAction::Trash, Some(target)) => {
                 self.ask_to_trash(target.path, target.kind, window, cx)
             }
-            (TreeAction::Rename | TreeAction::Trash, None) => {}
+            (action, target) => {
+                self.run_path_action(action, target.as_ref().map(|t| t.path.as_path()), cx)
+            }
         }
     }
 }
@@ -337,15 +446,30 @@ mod tests {
 
     #[test]
     fn an_item_can_be_renamed_and_trashed_and_the_tree_only_added_to() {
-        assert_eq!(actions(false), [TreeAction::NewNote, TreeAction::NewFolder]);
+        use MenuAction::*;
+        assert_eq!(tree_groups(false), [[NewNote, NewFolder]]);
         assert_eq!(
-            actions(true),
+            tree_groups(true),
             [
-                TreeAction::NewNote,
-                TreeAction::NewFolder,
-                TreeAction::Rename,
-                TreeAction::Trash
+                vec![NewNote, NewFolder],
+                vec![CopyPath, Reveal],
+                vec![Rename],
+                vec![Trash]
             ]
         );
+    }
+
+    #[test]
+    fn a_tab_menu_offers_only_what_has_something_to_act_on() {
+        use MenuAction::*;
+        assert_eq!(tab_groups(0, 1, false), [vec![CloseTab]]);
+        assert_eq!(
+            tab_groups(0, 2, true),
+            [
+                vec![CloseTab, CloseOtherTabs, CloseTabsToTheRight],
+                vec![CopyPath, Reveal]
+            ]
+        );
+        assert_eq!(tab_groups(1, 2, false), [vec![CloseTab, CloseOtherTabs]]);
     }
 }

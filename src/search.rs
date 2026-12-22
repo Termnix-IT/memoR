@@ -18,6 +18,9 @@ const SNIFF_BYTES: u64 = 8 * 1024;
 /// A line shows at most this many characters before its first match, so the match stays in
 /// view when the row cuts the line short.
 const CONTEXT_CHARS: usize = 24;
+/// What a row surely has room for in the search box at its full width, as [`half_widths`]
+/// counts it.
+const ROW_HALF_WIDTHS: usize = 80;
 /// The most characters a row keeps of a line; the row cuts it shorter still. No more matches
 /// than this fit in a row, so no more are kept for a line.
 const SNIPPET_CHARS: usize = 240;
@@ -164,8 +167,9 @@ fn line_match(text: &str, (line, start, ranges): (usize, usize, Vec<Range<usize>
     }
 }
 
-/// The part of `line` a row shows: without its indent, starting a little before the first
-/// match, and not much longer than a row can hold. `marks` are moved to match.
+/// The part of `line` a row shows: without its indent, from its start when the first match
+/// fits in the row that way and from a little before the match otherwise, and not much longer
+/// than a row can hold. `marks` are moved to match.
 fn snippet(line: &str, marks: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
     // A match in the indent (a query starting with spaces) keeps it.
     let indent = (line.len() - line.trim_start().len())
@@ -173,7 +177,8 @@ fn snippet(line: &str, marks: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
     let first = marks.first().map_or(indent, |mark| mark.start.max(indent));
     let mut start = indent;
     let before = line[indent..first].chars().count();
-    if before > CONTEXT_CHARS {
+    let shown_to = marks.first().map_or(first, |mark| mark.end.max(first));
+    if before > CONTEXT_CHARS && half_widths(&line[indent..shown_to]) > ROW_HALF_WIDTHS {
         start = line[..first]
             .char_indices()
             .rev()
@@ -195,6 +200,13 @@ fn snippet(line: &str, marks: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
         .map(|mark| shift(mark.start.max(start))..shift(mark.end.min(end)))
         .collect();
     (shown, marks)
+}
+
+/// Roughly how wide `text` is drawn: 1 for an ASCII character and 2 for any other.
+fn half_widths(text: &str) -> usize {
+    text.chars()
+        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+        .sum()
 }
 
 /// One character lowered for comparing. A final sigma becomes the ordinary one: which of
@@ -356,7 +368,12 @@ mod tests {
     }
 
     #[test]
-    fn a_row_starts_shortly_before_the_first_match() {
+    fn a_row_starts_shortly_before_a_match_too_far_in_to_show() {
+        // A match the row has room for leaves the line whole.
+        for near in ["前".repeat(30), "a".repeat(60)] {
+            let near = format!("{near}目的");
+            assert_eq!(lines(&near, "目的")[0].2, near);
+        }
         let long = format!("\t{}目的の語{}", "前".repeat(40), "後".repeat(400));
         let found = lines(&long, "目的");
         let (_, columns, snippet, marks) = &found[0];

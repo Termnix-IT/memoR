@@ -15,7 +15,7 @@ use gpui::{
 
 use super::editor::{SearchField, SearchFieldEvent, list_scrollbar};
 use super::title_bar;
-use super::{MemorWindow, QuickOpenFile, icon};
+use super::{MemorWindow, QuickOpenFile, icon, row_accent};
 use crate::assets::icon::SEARCH;
 use crate::fuzzy::{self, Match};
 use crate::theme::{color, size, text};
@@ -90,11 +90,12 @@ impl MemorWindow {
         if let Some(previous) = self.vault_scan.replace(cancel.clone()) {
             previous.store(true, Ordering::Relaxed);
         }
+        let filter = self.file_filter.clone();
         cx.spawn(async move |this, cx| {
             let flag = cancel.clone();
             let files = cx
                 .background_executor()
-                .spawn(async move { workspace::scan_files(&root, &flag, SCAN_LIMIT) })
+                .spawn(async move { workspace::scan_files(&root, &filter, &flag, SCAN_LIMIT) })
                 .await;
             // A stopped scan is incomplete, and a newer one is on its way.
             if cancel.load(Ordering::Relaxed) {
@@ -375,9 +376,9 @@ impl Render for QuickOpen {
                     .overflow_hidden()
                     // The editor color, a step lighter than the window under the light scrim,
                     // so the box stands in front of it.
-                    .bg(color::surface_bg())
+                    .bg(color::popup_bg())
                     .border_1()
-                    .border_color(color::border())
+                    .border_color(color::popup_border())
                     .rounded(size::DIALOG_RADIUS)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -390,7 +391,7 @@ impl Render for QuickOpen {
                             .text_size(text::DIALOG_MESSAGE)
                             .when(
                                 message.is_some() || !self.ranked.matches.is_empty(),
-                                |field| field.border_b_1().border_color(color::border()),
+                                |field| field.border_b_1().border_color(color::popup_border()),
                             )
                             .child(icon(SEARCH, size::ICON).text_color(color::text_muted()))
                             .child(div().flex_1().min_w_0().child(self.field.clone())),
@@ -425,7 +426,7 @@ fn match_row(
 ) -> AnyElement {
     let (folder, name, folder_marks, name_marks) = split_marks(candidate, positions);
     let mark = HighlightStyle {
-        color: Some(color::text().into()),
+        color: Some(color::matched_letters().into()),
         font_weight: Some(FontWeight::BOLD),
         ..HighlightStyle::default()
     };
@@ -434,6 +435,7 @@ fn match_row(
     div()
         .id(index)
         .group(ROW_GROUP)
+        .relative()
         .w_full()
         .h(size::QUICK_OPEN_ROW_HEIGHT)
         .px_3()
@@ -444,7 +446,7 @@ fn match_row(
         .cursor_pointer()
         .map(|row| {
             if selected {
-                row.bg(color::selected_bg())
+                row.bg(color::selected_bg()).child(row_accent())
             } else {
                 row.hover(|row| row.bg(color::hover_bg()))
             }

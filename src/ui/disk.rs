@@ -145,6 +145,7 @@ impl MemorWindow {
                         self.request_close_tab(index, window, cx);
                     }
                 }
+                AfterCheck::SettleTab(id) => self.close_clean_tab(id, window, cx),
                 AfterCheck::CloseWindow => self.close_window(window, cx),
             }
         }

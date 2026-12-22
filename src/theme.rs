@@ -4,123 +4,209 @@ use gpui::{
     App, Font, FontFallbacks, FontWeight, Global, Pixels, Rgba, SharedString, font, px, rgb, rgba,
 };
 
-/// Palette. `CHROME_BG` is the sidebar / tab bar, `SURFACE_BG` the editor and the active tab.
+/// Palette: warm ink surfaces with two accents. `accent`, an indigo grey, marks where the user
+/// is (the open file, the caret, the focus, the selection); `amber` marks what asks for a look
+/// (unsaved text, search matches). `CHROME_BG` is the sidebar / tab bar, `SURFACE_BG` the editor
+/// and the active tab, `POPUP_BG` everything that opens over them.
 pub mod color {
     use super::*;
 
     pub fn chrome_bg() -> Rgba {
-        rgb(0x161616)
+        rgb(0x171615)
     }
     /// `chrome_bg` fully transparent: the far end of the fade where tabs are cut off.
     pub fn chrome_bg_clear() -> Rgba {
-        Rgba {
-            a: 0.,
-            ..chrome_bg()
-        }
+        clear(chrome_bg())
     }
     pub fn surface_bg() -> Rgba {
-        rgb(0x1E1E1E)
+        rgb(0x1F1E1C)
+    }
+    /// Boxes, menus, dialogs, the search bar and tooltips: a step lighter than the surfaces
+    /// they open over, so they stand in front without a shadow.
+    pub fn popup_bg() -> Rgba {
+        rgb(0x2B2926)
     }
     pub fn border() -> Rgba {
-        rgb(0x2A2A2A)
+        rgb(0x2E2C29)
+    }
+    /// The edge of what has [`popup_bg`], and the lines and frames inside it.
+    pub fn popup_border() -> Rgba {
+        rgb(0x544F49)
     }
     pub fn text() -> Rgba {
-        rgb(0xDCDCDC)
+        rgb(0xE2DFD9)
     }
-    /// Brighter than the original #7A7A7A, so it meets WCAG AA (4.8:1) on the editor.
+    /// 5.5:1 on the editor and 4.8:1 on a popup.
     pub fn text_muted() -> Rgba {
-        rgb(0x8A8A8A)
+        rgb(0x98948D)
     }
-    /// Names in the file tree: quieter than body text, so the open file stands out.
+    /// Names in the file tree: quieter than body text, so the open file stands out. Also
+    /// what muted text turns into on a hovered or selected row, where it needs more contrast.
     pub fn text_secondary() -> Rgba {
-        rgb(0xA6A6A6)
+        rgb(0xACA8A1)
     }
-    /// Notices about something that failed: a muted warm tone, set apart without alarm.
-    pub fn notice_error() -> Rgba {
-        rgb(0xD7A982)
+    /// The lines the Vault search found: they are read as text, and have to hold the eye
+    /// against the note that shows beside the box.
+    pub fn text_found() -> Rgba {
+        rgb(0xD4D0C9)
     }
     /// A control with nothing to do right now, such as a scroll arrow at the end.
     pub fn text_disabled() -> Rgba {
-        rgb(0x555555)
+        rgb(0x7A766F)
     }
-    /// White overlays, so hover and selection read the same on chrome and surface.
+
+    /// Where the user is: the open tab, the caret, the frame of what has the focus.
+    pub fn accent() -> Rgba {
+        rgb(0x78A2B8)
+    }
+    /// What asks for a look: the unsaved dot, and the matches of a search.
+    pub fn amber() -> Rgba {
+        rgb(0xD4A36A)
+    }
+    /// Notices about something that failed. Redder than [`amber`], so neither passes for the
+    /// other.
+    pub fn notice_error() -> Rgba {
+        rgb(0xD98276)
+    }
+
+    /// The text color, thinly, so hover adds no hue of its own.
     pub fn hover_bg() -> Rgba {
-        rgba(0xFFFFFF0F)
+        rgba(0xE2DFD912)
     }
     /// `hover_bg` over `chrome_bg`, opaque: behind a close button laid over the end of a
     /// hovered tab's name, which it hides.
     pub fn tab_hover_bg() -> Rgba {
-        rgb(0x242424)
+        rgb(0x252423)
     }
     /// `tab_hover_bg` fully transparent: the far end of the fade before that button.
     pub fn tab_hover_bg_clear() -> Rgba {
-        Rgba {
-            a: 0.,
-            ..tab_hover_bg()
-        }
+        clear(tab_hover_bg())
     }
-    /// Twice `hover_bg`, so the row Enter opens stands apart from the one under the mouse.
+    /// The open file in the tree and the row Enter picks: [`accent`] at 16%, so it differs
+    /// from the row under the mouse in hue too, not only in lightness.
     pub fn selected_bg() -> Rgba {
-        rgba(0xFFFFFF1F)
+        rgba(0x78A2B829)
+    }
+    /// A small button inside a row or a tab that is already lit by [`hover_bg`].
+    pub fn nested_hover_bg() -> Rgba {
+        rgba(0xE2DFD929)
     }
     /// Scrollbar thumbs, in the editor and in lists. The track stays transparent. Brighter
     /// than `selected_bg` over a surface, so a thumb over the selected row stays in view.
     pub fn scrollbar_thumb() -> Rgba {
-        rgb(0x4A4A4A)
+        rgb(0x5A5650)
     }
     pub fn scrollbar_thumb_hover() -> Rgba {
-        rgb(0x5A5A5A)
+        rgb(0x6C6760)
     }
-    /// Body text at 16% opacity, so selection adds no new hue.
+
+    /// Selected text: [`accent`] at 24%.
     pub fn selection() -> Rgba {
-        rgba(0xDCDCDC29)
+        rgba(0x78A2B83D)
+    }
+    /// Takes the place of [`selection`] in the text while a search is open, as gpui-base
+    /// paints the matches in the selection color: once, greyed, under every match, and once
+    /// or twice more under the current one. [`amber`] at 17%.
+    pub fn search_selection() -> Rgba {
+        rgba(0xD4A36A2B)
+    }
+    /// Under every match, below what gpui-base paints. With that on top it shows as #58452C.
+    pub fn match_bg() -> Rgba {
+        rgb(0x473317)
+    }
+    /// The same under the current match, which shows as #825828, or as #906533 while the
+    /// editor has the focus and the match is selected text too.
+    pub fn current_match_bg() -> Rgba {
+        rgb(0x663702)
+    }
+    /// The line under the current match.
+    pub fn current_match_line() -> Rgba {
+        rgb(0xE5B578)
+    }
+    /// The text of the current match, brighter than [`text`] to keep 4.5:1 over all of the
+    /// layers above.
+    pub fn current_match_text() -> Rgba {
+        rgb(0xF5EFE6)
+    }
+    /// The letters that matched, in the Ctrl+P list and the Vault search.
+    pub fn matched_letters() -> Rgba {
+        rgb(0xE0B278)
     }
     pub fn caret() -> Rgba {
-        text()
+        accent()
     }
-    /// The text of the current search match. Three layers of [`selection`] lie under it when
-    /// the match is also selected, too light for [`text`] to keep 4.5:1.
-    pub fn current_match_text() -> Rgba {
-        rgb(0xFFFFFF)
+
+    /// Markdown: the text of a heading, a shade brighter than the body.
+    pub fn heading() -> Rgba {
+        rgb(0xF2EFE9)
     }
-    /// The `#` of a Markdown heading, quieter than the heading text after it.
-    pub fn heading_marker() -> Rgba {
+    /// Markdown's own characters at the start of a line: `#`, `-`, `1.`, `>`. [`accent`]
+    /// dimmed, so they give the page its rhythm and leave the words in front.
+    pub fn markdown_marker() -> Rgba {
+        rgb(0x6F92A5)
+    }
+    /// Markdown's inline code: duller than [`amber`], so it does not pass for a match.
+    pub fn code() -> Rgba {
+        rgb(0xC4A47E)
+    }
+    /// A web address in a Markdown file.
+    pub fn link() -> Rgba {
+        accent()
+    }
+
+    /// Icons in the tree and the Vault search: folders apart from notes at a glance.
+    pub fn folder_icon() -> Rgba {
+        rgb(0xB8986E)
+    }
+    /// Dimmer than [`accent`], which a tree full of notes would otherwise wear out.
+    pub fn markdown_icon() -> Rgba {
+        markdown_marker()
+    }
+    pub fn text_icon() -> Rgba {
         text_muted()
     }
-    /// Dims the window behind a confirmation dialog or the Ctrl+P box, so either stands
-    /// apart without a shadow.
+
+    /// Dims the window behind a confirmation dialog.
     pub fn scrim() -> Rgba {
-        rgba(0x0000008C)
+        rgba(0x0A09088C)
     }
     /// Lighter than [`scrim`] behind the Ctrl+P box, which opens often and decides nothing.
     pub fn quick_open_scrim() -> Rgba {
-        rgba(0x00000059)
+        rgba(0x0A090859)
     }
-    /// The search bar's own border and those of its fields and buttons: a step lighter than
-    /// [`border`], so the bar keeps its edge where it floats over the text.
-    pub fn find_bar_border() -> Rgba {
-        rgb(0x3A3A3A)
-    }
-    /// The border of the search bar field that has focus: bright enough (4.8:1 on the bar) to
-    /// show where typing goes, without adding a hue.
+    /// The border of the field that has focus.
     pub fn field_focus_border() -> Rgba {
-        text_muted()
+        accent()
     }
     /// Outlines the tree row the keys act on while the tree has focus: the same color as
     /// [`field_focus_border`], as both mark where the keys go.
     pub fn focus_outline() -> Rgba {
-        text_muted()
+        accent()
     }
-    /// Frames a toggle that is on, such as "Aa" in the search bar, so it reads apart from a
-    /// button under the pointer, which only gets [`hover_bg`]. Darker than
+    /// Frames a toggle that is on, such as "Aa" in the search bar. Darker than
     /// [`field_focus_border`], so it does not pass for the field being typed in.
     pub fn toggle_on_border() -> Rgba {
-        rgb(0x555555)
+        rgb(0x658A9E)
     }
-    /// The border of a list that opens over the text, such as the encoding list: the same
-    /// step lighter as the search bar's, for the same reason.
-    pub fn menu_border() -> Rgba {
-        find_bar_border()
+    /// The button a dialog recommends, and the others.
+    pub fn primary_button() -> Rgba {
+        rgb(0x3E667A)
+    }
+    pub fn primary_button_hover() -> Rgba {
+        rgb(0x466F84)
+    }
+    pub fn primary_button_text() -> Rgba {
+        rgb(0xF4F3F0)
+    }
+    pub fn button() -> Rgba {
+        rgb(0x383531)
+    }
+    pub fn button_hover() -> Rgba {
+        rgb(0x45413C)
+    }
+    /// Outlines the button Enter would press: light enough to show on [`primary_button`].
+    pub fn button_focus_border() -> Rgba {
+        rgb(0x96B8CA)
     }
     /// Windows 11's close button: red under the pointer, a shade darker while pressed, with
     /// a white glyph on both.
@@ -136,7 +222,11 @@ pub mod color {
     /// The minimize and maximize buttons while pressed: fainter than [`hover_bg`], as in
     /// Windows 11.
     pub fn caption_pressed_bg() -> Rgba {
-        rgba(0xFFFFFF0A)
+        rgba(0xE2DFD90A)
+    }
+
+    fn clear(color: Rgba) -> Rgba {
+        Rgba { a: 0., ..color }
     }
 }
 
@@ -151,6 +241,10 @@ pub mod size {
     /// How far tabs shrink when they do not fit, before the scroll arrows appear. A tab that
     /// keeps its close button's place stops that much wider.
     pub const TAB_SHRUNK_MIN_WIDTH: Pixels = px(100.);
+    /// The accent line along the top of the selected tab.
+    pub const TAB_ACCENT_HEIGHT: Pixels = px(2.);
+    /// The accent line down the left of the open file's row and of the row Enter picks.
+    pub const ROW_ACCENT_WIDTH: Pixels = px(2.);
     /// Padding before a tab's name.
     pub const TAB_PADDING_X: Pixels = px(12.);
     /// Padding after a tab's close button.
@@ -209,7 +303,7 @@ pub mod size {
     pub const TREE_INDENT: Pixels = px(14.);
     /// Space between a tree row's icon and its name.
     pub const TREE_ICON_GAP: Pixels = px(6.);
-    /// Between the mark of a failure notice and its text.
+    /// Between the mark of a notice and its text.
     pub const NOTICE_ICON_GAP: Pixels = px(6.);
     pub const TREE_PADDING_X: Pixels = px(10.);
     /// Space between the sidebar header and the first row of the tree.
@@ -292,7 +386,8 @@ pub mod text {
     pub const UI: Pixels = px(13.);
     pub const DIALOG_MESSAGE: Pixels = px(14.);
     pub const UI_SMALL: Pixels = px(12.);
-    /// Markdown heading text in the editor; same size and color as the body, only heavier.
+    /// Markdown heading text in the editor; same size as the body, only heavier and a
+    /// shade brighter.
     pub const HEADING_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 }
 

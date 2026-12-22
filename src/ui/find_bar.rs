@@ -510,9 +510,9 @@ impl MemorWindow {
                         .flex_col()
                         .gap(size::FIND_BAR_GAP)
                         .p(size::FIND_BAR_PADDING)
-                        .bg(color::chrome_bg())
+                        .bg(color::popup_bg())
                         .border_1()
-                        .border_color(color::find_bar_border())
+                        .border_color(color::popup_border())
                         .rounded(size::FIND_BAR_RADIUS)
                         .text_size(text::UI)
                         .child(first_row)
@@ -561,7 +561,7 @@ fn field(input: Entity<SearchField>, focused: bool) -> gpui::Div {
         .border_color(if focused {
             color::field_focus_border()
         } else {
-            color::find_bar_border()
+            color::popup_border()
         })
         .rounded(size::BUTTON_RADIUS)
         .child(div().flex_1().min_w(size::FIND_FIELD_MIN_TEXT).child(input))
@@ -621,7 +621,7 @@ fn text_button(
         .map(|button| {
             if enabled {
                 button
-                    .border_color(color::find_bar_border())
+                    .border_color(color::popup_border())
                     .cursor_pointer()
                     .text_color(color::text_secondary())
                     .hover(|button| button.bg(color::hover_bg()).text_color(color::text()))

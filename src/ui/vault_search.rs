@@ -22,7 +22,7 @@ use super::files::path_key;
 use super::quick_open::join_relative;
 use super::status_bar::group_digits;
 use super::title_bar;
-use super::{Body, MemorWindow, SearchVault, icon};
+use super::{Body, MemorWindow, SearchVault, icon, row_accent};
 use crate::assets::icon::{FILE_MARKDOWN, FILE_TEXT, SEARCH};
 use crate::markdown;
 use crate::search::{self, LineMatch, Query};
@@ -650,9 +650,9 @@ impl Render for VaultSearch {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .bg(color::surface_bg())
+                    .bg(color::popup_bg())
                     .border_1()
-                    .border_color(color::border())
+                    .border_color(color::popup_border())
                     .rounded(size::DIALOG_RADIUS)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -664,7 +664,7 @@ impl Render for VaultSearch {
                             .gap_2()
                             .text_size(text::DIALOG_MESSAGE)
                             .when(message.is_some() || rows.is_some(), |field| {
-                                field.border_b_1().border_color(color::border())
+                                field.border_b_1().border_color(color::popup_border())
                             })
                             .child(icon(SEARCH, size::ICON).text_color(color::text_muted()))
                             .child(div().flex_1().min_w_0().child(self.field.clone()))
@@ -710,10 +710,10 @@ fn file_row(
         &relative[..name_start.saturating_sub(1)],
         &relative[name_start..],
     );
-    let kind = if markdown::is_markdown(Path::new(name)) {
-        FILE_MARKDOWN
+    let (kind, kind_color) = if markdown::is_markdown(Path::new(name)) {
+        (FILE_MARKDOWN, color::markdown_icon())
     } else {
-        FILE_TEXT
+        (FILE_TEXT, color::text_icon())
     };
     let (this, results) = (this.clone(), results.clone());
     div()
@@ -729,11 +729,11 @@ fn file_row(
         .cursor_pointer()
         // A line above each file after the first keeps the files' lines apart.
         .when(file > 0, |row| {
-            row.border_t_1().border_color(color::border())
+            row.border_t_1().border_color(color::popup_border())
         })
         .hover(|row| row.bg(color::hover_bg()))
         .on_click(move |_, _, cx| this.update(cx, |this, cx| this.open_line(&results, file, 0, cx)))
-        .child(icon(kind, size::ICON).text_color(color::text_muted()))
+        .child(icon(kind, size::ICON).text_color(kind_color))
         .child(
             div()
                 .flex_none()
@@ -780,7 +780,7 @@ fn more_row() -> AnyElement {
         .items_center()
         .whitespace_nowrap()
         .border_t_1()
-        .border_color(color::border())
+        .border_color(color::popup_border())
         .child(
             div()
                 .flex_1()
@@ -803,7 +803,7 @@ fn line_row(
 ) -> AnyElement {
     let found = &results.files[file].lines[line];
     let mark = HighlightStyle {
-        color: Some(color::text().into()),
+        color: Some(color::matched_letters().into()),
         font_weight: Some(FontWeight::BOLD),
         ..HighlightStyle::default()
     };
@@ -811,6 +811,7 @@ fn line_row(
     div()
         .id(index)
         .group(ROW_GROUP)
+        .relative()
         .w_full()
         .h(size::QUICK_OPEN_ROW_HEIGHT)
         .px_3()
@@ -821,7 +822,7 @@ fn line_row(
         .cursor_pointer()
         .map(|row| {
             if selected {
-                row.bg(color::selected_bg())
+                row.bg(color::selected_bg()).child(row_accent())
             } else {
                 row.hover(|row| row.bg(color::hover_bg()))
             }
@@ -854,7 +855,7 @@ fn line_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(color::text_secondary())
+                .text_color(color::text_found())
                 .child(
                     StyledText::new(found.snippet.clone())
                         .with_highlights(found.marks.iter().map(|range| (range.clone(), mark))),

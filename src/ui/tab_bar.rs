@@ -7,10 +7,10 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Div, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Render, RenderOnce, Rgba, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Svg, TextRun,
-    Transformation, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
-    radians,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, RenderOnce, Rgba,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Svg, TextRun, Transformation, Window, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder, px, radians,
 };
 
 use super::icon;
@@ -22,6 +22,7 @@ use crate::theme::{Theme, color, size, text};
 type IndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub(super) type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type DropHandler = Rc<dyn Fn(Option<TabDrop>, &mut Window, &mut App)>;
+type MenuHandler = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 type MoveHandler = Rc<dyn Fn(SharedString, usize, &mut Window, &mut App)>;
 
 /// A tab being dragged to another place in the bar. It is known by its id, as tabs may be
@@ -100,9 +101,9 @@ impl Render for TabGhost {
             .pl(size::TAB_PADDING_X)
             .pr(size::TAB_PADDING_RIGHT)
             // Colored like the encoding list, which also floats over the text.
-            .bg(color::chrome_bg())
+            .bg(color::popup_bg())
             .border_1()
-            .border_color(color::menu_border())
+            .border_color(color::popup_border())
             .font(Theme::global(cx).font.clone())
             .text_size(text::UI)
             .text_color(color::text())
@@ -159,6 +160,8 @@ pub struct TabItem {
     /// The tab's id, which a dragged tab carries.
     pub id: SharedString,
     pub title: SharedString,
+    /// What to show when the pointer rests on the tab: the file's full path.
+    pub path: Option<SharedString>,
     pub dirty: bool,
 }
 
@@ -170,6 +173,8 @@ pub struct TabBar {
     scroll: ScrollHandle,
     on_select: IndexHandler,
     on_close: IndexHandler,
+    /// A right click on a tab.
+    on_context_menu: MenuHandler,
     on_new: ClickHandler,
     /// `Some` while the sidebar is closed; when open, the sidebar header holds the toggle
     /// so the button never moves.
@@ -191,6 +196,7 @@ impl TabBar {
             scroll,
             on_select: Rc::new(|_, _, _| {}),
             on_close: Rc::new(|_, _, _| {}),
+            on_context_menu: Rc::new(|_, _, _, _| {}),
             on_new: Rc::new(|_, _| {}),
             on_toggle_sidebar: None,
             overflow: Overflow::default(),
@@ -245,6 +251,14 @@ impl TabBar {
 
     pub fn on_close(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_close = Rc::new(f);
+        self
+    }
+
+    pub fn on_context_menu(
+        mut self,
+        f: impl Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_context_menu = Rc::new(f);
         self
     }
 
@@ -340,7 +354,7 @@ fn close_button(index: usize, active: bool, on_close: IndexHandler) -> Stateful<
         .items_center()
         .justify_center()
         .rounded_sm()
-        .hover(|style| style.bg(color::selected_bg()))
+        .hover(|style| style.bg(color::nested_hover_bg()))
         // Ctrl+W closes only the selected tab.
         .tooltip(Tooltip::below_tab_bar(if active {
             "タブを閉じる（Ctrl+W）"
@@ -518,6 +532,7 @@ impl RenderOnce for TabBar {
             let on_select = self.on_select.clone();
             let on_close = self.on_close.clone();
             let on_middle_close = self.on_close.clone();
+            let on_context_menu = self.on_context_menu.clone();
             let group = SharedString::from(format!("tab-{index}"));
             let dragged = DraggedTab {
                 id: tab.id.clone(),
@@ -531,6 +546,10 @@ impl RenderOnce for TabBar {
                     cx.new(|_| TabGhost { title })
                 })
                 .group(group.clone())
+                // Names alone do not tell apart two files called the same.
+                .when_some(tab.path, |tab, path| {
+                    tab.tooltip(Tooltip::below_tab_bar(path))
+                })
                 // The tab being dragged fades where it was, so it reads as moving.
                 .when(dragged_from == Some(index), |tab| {
                     tab.opacity(size::DRAGGED_TAB_OPACITY)
@@ -550,7 +569,17 @@ impl RenderOnce for TabBar {
                 .pl(size::TAB_PADDING_X)
                 .pr(size::TAB_PADDING_RIGHT)
                 .when(active, |tab| {
-                    tab.bg(color::surface_bg()).text_color(color::text())
+                    // A short line of the accent along the top: with the tab in the text's
+                    // color, the eye finds the open file first there.
+                    tab.bg(color::surface_bg()).text_color(color::text()).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(size::TAB_ACCENT_HEIGHT)
+                            .bg(color::accent()),
+                    )
                 })
                 // The name brightens with the background on hover, so it keeps its contrast.
                 .when(!active, |tab| {
@@ -565,6 +594,12 @@ impl RenderOnce for TabBar {
                 .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                     cx.stop_propagation();
                     on_middle_close(index, window, cx);
+                })
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    // The press would otherwise take the keys from the menu that opens.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    on_context_menu(index, event.position, window, cx);
                 })
                 .child(div().flex_1().min_w_0().truncate().child(tab.title))
                 .map(|tab_div| {
@@ -583,7 +618,7 @@ impl RenderOnce for TabBar {
                                                 .absolute()
                                                 .size_1p5()
                                                 .rounded_full()
-                                                .bg(color::text())
+                                                .bg(color::amber())
                                                 .group_hover(group.clone(), |s| s.invisible()),
                                         )
                                         .child(
@@ -655,7 +690,7 @@ impl RenderOnce for TabBar {
                     .top((size::TAB_BAR_HEIGHT - size::TAB_DROP_MARKER_HEIGHT) / 2.)
                     .w(size::TAB_DROP_MARKER_WIDTH)
                     .h(size::TAB_DROP_MARKER_HEIGHT)
-                    .bg(color::text())
+                    .bg(color::accent())
             });
         let on_drag_over = self.on_drag_over.clone();
         let on_move = self.on_move.clone();

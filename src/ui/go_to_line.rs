@@ -145,9 +145,9 @@ impl Render for LineBox {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .bg(color::surface_bg())
+                    .bg(color::popup_bg())
                     .border_1()
-                    .border_color(color::border())
+                    .border_color(color::popup_border())
                     .rounded(size::DIALOG_RADIUS)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -158,7 +158,7 @@ impl Render for LineBox {
                             .items_center()
                             .text_size(text::DIALOG_MESSAGE)
                             .when(self.invalid, |field| {
-                                field.border_b_1().border_color(color::border())
+                                field.border_b_1().border_color(color::popup_border())
                             })
                             .child(div().flex_1().min_w_0().child(self.field.clone())),
                     )

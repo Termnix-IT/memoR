@@ -113,22 +113,32 @@ impl Render for Dialog {
                 .items_center()
                 .rounded(size::BUTTON_RADIUS)
                 .cursor_pointer()
-                .text_color(color::text())
+                .text_color(if Some(index) == self.primary {
+                    color::primary_button_text()
+                } else {
+                    color::text()
+                })
                 // Every button gets a faint fill so all of them read as buttons, and the
-                // recommended one a brighter fill. The outline marks the one Enter would press,
+                // recommended one the accent. The outline marks the one Enter would press,
                 // so the role and the keyboard highlight never share one cue.
                 .bg(if Some(index) == self.primary {
-                    color::selected_bg()
+                    color::primary_button()
                 } else {
-                    color::hover_bg()
+                    color::button()
                 })
                 .border_1()
                 .border_color(if index == self.selected {
-                    color::text_muted()
+                    color::button_focus_border()
                 } else {
                     gpui::transparent_black().into()
                 })
-                .hover(|button| button.bg(color::selected_bg()))
+                .hover(|button| {
+                    button.bg(if Some(index) == self.primary {
+                        color::primary_button_hover()
+                    } else {
+                        color::button_hover()
+                    })
+                })
                 .child(label.clone())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(PromptResponse(index));
@@ -142,9 +152,9 @@ impl Render for Dialog {
             .flex()
             .flex_col()
             .gap_2()
-            .bg(color::chrome_bg())
+            .bg(color::popup_bg())
             .border_1()
-            .border_color(color::border())
+            .border_color(color::popup_border())
             .rounded(size::DIALOG_RADIUS)
             .child(
                 div()
