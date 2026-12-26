@@ -31,6 +31,8 @@ struct Tone {
     line_number: u32,
     /// The number of the line the caret is in.
     line_number_current: u32,
+    /// The line between the numbers and the text.
+    line_number_rule: u32,
 }
 
 /// The tone in use, picked by eye over the milder ones below. What surrounds the text stays far
@@ -48,8 +50,9 @@ const STRONG: Tone = Tone {
     chrome_icon_off: 0x45423E,
     folder_icon: 0x6D5E49,
     markdown_icon: 0x485F6C,
-    line_number: 0x6B6760,
-    line_number_current: 0xA8A49C,
+    line_number: 0x9F9B94,
+    line_number_current: 0xDAD6CF,
+    line_number_rule: 0x4A4742,
 };
 
 /// Milder than [`STRONG`], for comparing: quiet text keeps 4.5:1 on both backgrounds, and icons
@@ -68,8 +71,9 @@ const MEDIUM: Tone = Tone {
     chrome_icon_off: 0x5E5A54,
     folder_icon: 0x836F54,
     markdown_icon: 0x5A7888,
-    line_number: 0x76726C,
-    line_number_current: 0xB5B1A9,
+    line_number: 0xA5A19A,
+    line_number_current: 0xDAD6CF,
+    line_number_rule: 0x4D4A45,
 };
 
 /// Milder than [`MEDIUM`], for comparing.
@@ -87,8 +91,9 @@ const SOFT: Tone = Tone {
     chrome_icon_off: 0x625F59,
     folder_icon: 0x9A815F,
     markdown_icon: 0x5F7F90,
-    line_number: 0x827E77,
-    line_number_current: 0xC4C0B8,
+    line_number: 0xACA8A1,
+    line_number_current: 0xDAD6CF,
+    line_number_rule: 0x504D48,
 };
 
 #[cfg(not(debug_assertions))]
@@ -279,13 +284,19 @@ pub mod color {
         rgb(tone().caret)
     }
 
-    /// Line numbers, there when looked for: 2.9:1 on the editor, about as far back as icons.
+    /// Line numbers. Small and thin, they look fainter than their 5.8:1 on the editor, so they
+    /// are brighter than the rest of what surrounds the text and read without a hard look.
     pub fn line_number() -> Rgba {
         rgb(tone().line_number)
     }
-    /// The number of the line the caret is in: a step brighter, still well below the text.
+    /// The number of the line the caret is in: clearly brighter, still below the text.
     pub fn line_number_current() -> Rgba {
         rgb(tone().line_number_current)
+    }
+    /// The line between the numbers and the text. [`border`] would not show on the editor, where
+    /// both sides have the same background.
+    pub fn line_number_rule() -> Rgba {
+        rgb(tone().line_number_rule)
     }
 
     /// Markdown: the text of a heading, a shade brighter than the body.

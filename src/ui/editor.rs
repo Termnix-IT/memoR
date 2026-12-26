@@ -7,12 +7,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ContentMask, Context, Edges, Entity, EntityInputHandler as _,
-    EventEmitter, Focusable as _, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement as _, Pixels, Point, Render, Rgba, ScrollHandle,
-    ShapedLine, SharedString, Styled as _, Subscription, TextAlign, TextRun, UnderlineStyle,
-    UniformListScrollHandle, Window, canvas, div, point, prelude::FluentBuilder as _, px, relative,
-    transparent_black,
+    AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Edges, Entity,
+    EntityInputHandler as _, EventEmitter, Focusable as _, Font, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Point,
+    Render, Rgba, ScrollHandle, ShapedLine, SharedString, Styled as _, Subscription, TextAlign,
+    TextRun, UnderlineStyle, UniformListScrollHandle, Window, canvas, div, fill, point,
+    prelude::FluentBuilder as _, px, relative, transparent_black,
 };
 use gpui_base::input::{
     Enter, Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
@@ -865,20 +865,29 @@ impl Render for Editor {
 /// as it grows.
 const LINE_NUMBER_MIN_DIGITS: u32 = 3;
 
+/// The number of the caret's line. Brighter alone is easy to miss among numbers that are bright
+/// enough to read.
+const CURRENT_LINE_NUMBER_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+
 /// How wide the numbers of a text with `lines` lines are, with the gap before the text.
 pub fn gutter_width(lines: usize, theme: &Theme, window: &Window) -> Pixels {
     let digits = (lines.max(1).ilog10() + 1).max(LINE_NUMBER_MIN_DIGITS);
     let text_system = window.text_system();
-    let font = text_system.resolve_font(&theme.font);
+    // The heavier digits are the wider ones, and any line can be the caret's.
+    let font = text_system.resolve_font(&Font {
+        weight: CURRENT_LINE_NUMBER_WEIGHT,
+        ..theme.font.clone()
+    });
     let digit = ('0'..='9')
         .map(|digit| text_system.layout_width(font, theme.line_number_size(), digit))
         .fold(px(0.), Pixels::max);
     (digit * digits as f32).ceil() + theme.line_number_gap()
 }
 
-/// The numbers of the lines on screen, hanging left of the text in a strip `width` wide. Each
-/// takes the place gpui-base has just laid its line out in, so they cannot drift apart however
-/// the text is scrolled, wrapped or zoomed. A wrapped line has its number at its first row.
+/// The numbers of the lines on screen, hanging left of the text in a strip `width` wide, and the
+/// rule that sets them off from it. Each number takes the place gpui-base has just laid its line
+/// out in, so they cannot drift apart however the text is scrolled, wrapped or zoomed. A wrapped
+/// line has its number at its first row.
 fn line_numbers(input: &Entity<TextareaState>, width: Pixels, theme: &Theme) -> impl IntoElement {
     let input = input.clone();
     let font = theme.font.clone();
@@ -892,10 +901,13 @@ fn line_numbers(input: &Entity<TextareaState>, width: Pixels, theme: &Theme) -> 
                 return Vec::new();
             };
             let current = state.text().offset_to_point(state.cursor()).row;
-            let shape = |label: SharedString, size: Pixels, color: Rgba| {
+            let shape = |label: SharedString, size: Pixels, color: Rgba, weight: FontWeight| {
                 let run = TextRun {
                     len: label.len(),
-                    font: font.clone(),
+                    font: Font {
+                        weight,
+                        ..font.clone()
+                    },
                     color: color.into(),
                     background_color: None,
                     underline: None,
@@ -906,23 +918,27 @@ fn line_numbers(input: &Entity<TextareaState>, width: Pixels, theme: &Theme) -> 
             // How far below the middle of its row a line of text stands. From the shaped lines, as
             // the font's own metrics are off by enough to round to another pixel.
             let below_middle = |line: &ShapedLine| (line.ascent - line.descent) / 2.;
-            let body = below_middle(&shape("0".into(), text_size, color::text()));
+            let body = below_middle(&shape("0".into(), text_size, color::text(), font.weight));
             let right = bounds.right() - gap;
             rows.filter_map(|row| {
                 let top = state.row_bounds(row)?.top();
-                let color = if row == current {
-                    color::line_number_current()
+                let (color, weight) = if row == current {
+                    (color::line_number_current(), CURRENT_LINE_NUMBER_WEIGHT)
                 } else {
-                    color::line_number()
+                    (color::line_number(), font.weight)
                 };
-                let line = shape((row + 1).to_string().into(), number_size, color);
+                let line = shape((row + 1).to_string().into(), number_size, color, weight);
                 // The smaller digits stand on the line the text stands on.
                 let drop = body - below_middle(&line);
                 Some((point(right - line.width, top + drop), line_height, line))
             })
             .collect()
         },
-        |bounds, lines: Vec<(Point<Pixels>, Pixels, ShapedLine)>, window, cx| {
+        move |bounds, lines: Vec<(Point<Pixels>, Pixels, ShapedLine)>, window, cx| {
+            // Down the middle of the gap, on a whole pixel of the screen to stay sharp.
+            let rule = point(window.pixel_snap(bounds.right() - gap / 2.), bounds.top());
+            let rule = Bounds::new(rule, gpui::size(px(1.), bounds.size.height));
+            window.paint_quad(fill(rule, color::line_number_rule()));
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 for (origin, line_height, line) in lines {
                     line.paint(origin, line_height, TextAlign::Left, None, window, cx)
