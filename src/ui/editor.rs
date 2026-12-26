@@ -10,7 +10,8 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Edges, Entity, EntityInputHandler as _,
     EventEmitter, Focusable as _, HighlightStyle, Hsla, InteractiveElement, IntoElement,
     KeyBinding, MouseButton, ParentElement as _, Pixels, Render, Rgba, Styled as _, Subscription,
-    UnderlineStyle, UniformListScrollHandle, Window, div, point, px, relative, transparent_black,
+    UnderlineStyle, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _, px,
+    relative, transparent_black,
 };
 use gpui_base::input::{
     Enter, Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
@@ -19,6 +20,7 @@ use gpui_base::input::{
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 
+use super::TextColumn;
 use crate::markdown::{self, MarkKind};
 use crate::theme::{Theme, color, size, text};
 
@@ -112,6 +114,7 @@ pub struct Editor {
     /// Cleared once the caret is placed some other way, so the cursor saved in the session,
     /// put back after the first frame, does not take the caret from a line just gone to.
     restore_cursor: Rc<Cell<bool>>,
+    column: TextColumn,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -197,6 +200,7 @@ impl Editor {
             decorated: false,
             saved,
             restore_cursor,
+            column: TextColumn::centered(Pixels::MAX),
             _subscriptions: vec![subscription],
         };
         editor.refresh_stats(cx);
@@ -207,6 +211,11 @@ impl Editor {
     /// The whole text with LF line breaks. Copies the buffer, so call it only when saving.
     pub fn text(&self, cx: &App) -> String {
         self.input.read(cx).text().to_string()
+    }
+
+    /// Where the text goes, which the window says each time it draws.
+    pub fn set_column(&mut self, column: TextColumn) {
+        self.column = column;
     }
 
     /// The text as it is now, to hand to [`Self::set_saved`] once it is in the file.
@@ -830,8 +839,7 @@ impl Render for Editor {
                 }
             })
             .flex()
-            .justify_center()
-            .px(size::EDITOR_MIN_PADDING_X)
+            .map(|area| self.column.place(area))
             .bg(color::surface_bg())
             .text_color(color::text())
             .font(theme.font.clone())
@@ -841,7 +849,7 @@ impl Render for Editor {
                 div()
                     .h_full()
                     .w_full()
-                    .max_w(theme.column_width())
+                    .max_w(self.column.width)
                     .child(Textarea::new(&self.input)),
             )
     }

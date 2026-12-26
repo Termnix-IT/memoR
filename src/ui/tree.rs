@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, ParentElement as _, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, TextStyle, UniformListScrollHandle, Window, div, point,
     prelude::FluentBuilder, px, uniform_list,
@@ -23,7 +23,7 @@ use gpui::{
 use super::editor::{SearchField, list_scrollbar};
 use super::files::{is_within, is_within_key, path_key, rebase, rebase_key};
 use super::tree_menu::MenuTarget;
-use super::{FocusTree, MemorWindow, icon, row_accent};
+use super::{FocusTree, MemorWindow, icon};
 use crate::assets::icon::{
     CHEVRON_DOWN, CHEVRON_RIGHT, FILE_MARKDOWN, FILE_TEXT, FOLDER, FOLDER_OPEN, NOTICE_ERROR,
 };
@@ -1046,8 +1046,8 @@ fn problem_box(
     // the box covers the rows it lies over whole rather than leave their icons showing.
     div()
         .absolute()
-        .left(size::TREE_PADDING_X)
-        .right(size::TREE_PADDING_X)
+        .left(size::TREE_ROW_INSET_X)
+        .right(size::TREE_ROW_INSET_X)
         .map(|problem_box| {
             if near_bottom {
                 problem_box.bottom(bounds.size.height - top + px(1.))
@@ -1119,7 +1119,7 @@ fn tree_row(
                 EntryKind::File => (None, FILE_TEXT),
             };
             base(*depth)
-                .child(row_icons(chevron, kind_icon))
+                .child(row_icons(chevron, kind_icon, false))
                 .children(field.map(|field| field_box(&field.field, field.problem)))
                 .into_any_element()
         }
@@ -1138,7 +1138,7 @@ fn tree_row(
             };
             if let Some(field) = field {
                 return base(*depth)
-                    .child(row_icons(chevron, kind_icon))
+                    .child(row_icons(chevron, kind_icon, false))
                     .child(field_box(&field.field, field.problem))
                     .into_any_element();
             }
@@ -1153,18 +1153,24 @@ fn tree_row(
             let pressed_in = this.clone();
             let menu_in = this.clone();
             base(*depth)
+                .group(ROW_GROUP)
                 .relative()
                 .cursor_pointer()
+                // The shape is drawn inside the row, which takes the pointer from edge to edge.
                 .map(|row| {
                     if is_active {
-                        row.bg(color::selected_bg())
-                            .text_color(color::chrome_text_current())
-                            .child(row_accent())
+                        row.text_color(color::chrome_text_current())
+                            .child(row_shape().bg(color::selected_bg()).child(open_mark()))
                     } else {
-                        // Hover only tints the row; the open file alone gets bright text,
-                        // so the two stay apart while the pointer moves over the tree.
+                        // A name under the mouse brightens to make up for the lighter ground,
+                        // but stays below the open file's.
                         row.text_color(color::chrome_text())
-                            .hover(|row| row.bg(color::hover_bg()))
+                            .hover(|row| row.text_color(color::chrome_text_hover()))
+                            .child(
+                                row_shape().group_hover(ROW_GROUP, |shape| {
+                                    shape.bg(color::chrome_hover_bg())
+                                }),
+                            )
                     }
                 })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -1194,7 +1200,7 @@ fn tree_row(
                         this.open_tree_menu(Some(target), event.position, false, window, cx);
                     });
                 })
-                .child(row_icons(chevron, kind_icon))
+                .child(row_icons(chevron, kind_icon, is_active))
                 .child(
                     div()
                         .min_w_0()
@@ -1204,26 +1210,50 @@ fn tree_row(
                 )
                 // Over the row rather than its border, so the name does not shift.
                 .when(is_cursor, |row| {
-                    row.child(
-                        div()
-                            .absolute()
-                            .top(size::TREE_OUTLINE_INSET_Y)
-                            .bottom(size::TREE_OUTLINE_INSET_Y)
-                            .left(size::TREE_OUTLINE_INSET_X)
-                            .right(size::TREE_OUTLINE_INSET_X)
-                            .rounded(size::BUTTON_RADIUS)
-                            .border_1()
-                            .border_color(color::focus_outline()),
-                    )
+                    row.child(row_shape().border_1().border_color(color::focus_outline()))
                 })
                 .into_any_element()
         }
     }
 }
 
-/// The chevron of a folder and the icon of the item. Files keep the chevron's space empty,
-/// so all icons in a folder line up.
-fn row_icons(chevron: Option<&'static str>, kind_icon: &'static str) -> impl IntoElement {
+/// The group a row's shape hovers as.
+const ROW_GROUP: &str = "tree-row";
+
+/// The rounded shape behind a row, or around it for the row the keys act on.
+fn row_shape() -> Div {
+    div()
+        .absolute()
+        .top(size::TREE_ROW_INSET_Y)
+        .bottom(size::TREE_ROW_INSET_Y)
+        .left(size::TREE_ROW_INSET_X)
+        .right(size::TREE_ROW_INSET_X)
+        .rounded(size::TREE_ROW_RADIUS)
+}
+
+/// The short bar at the left of the open file's shape, as Windows 11 marks the page shown in
+/// its own sidebars. It tells the row from one under the mouse by more than the shade.
+fn open_mark() -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(
+            (size::TREE_ROW_HEIGHT - size::TREE_ROW_INSET_Y * 2. - size::TREE_ROW_ACCENT_HEIGHT)
+                / 2.,
+        )
+        .h(size::TREE_ROW_ACCENT_HEIGHT)
+        .w(size::ROW_ACCENT_WIDTH)
+        .rounded_full()
+        .bg(color::accent())
+}
+
+/// The chevron of a folder and the icon of the item, brighter for the open file. Files keep
+/// the chevron's space empty, so all icons in a folder line up.
+fn row_icons(
+    chevron: Option<&'static str>,
+    kind_icon: &'static str,
+    open: bool,
+) -> impl IntoElement {
     div()
         .flex_none()
         .flex()
@@ -1234,6 +1264,9 @@ fn row_icons(chevron: Option<&'static str>, kind_icon: &'static str) -> impl Int
             ),
         )
         .child(icon(kind_icon, size::ICON).text_color(match kind_icon {
+            FILE_MARKDOWN | FILE_TEXT if open => {
+                color::chrome_icon_current(kind_icon == FILE_MARKDOWN)
+            }
             FILE_MARKDOWN => color::chrome_markdown_icon(),
             FILE_TEXT => color::chrome_icon(),
             _ => color::chrome_folder_icon(),
@@ -1249,7 +1282,9 @@ fn field_box(field: &Entity<SearchField>, problem: bool) -> impl IntoElement {
         .flex_1()
         .min_w_0()
         .ml(size::TREE_ICON_GAP - size::TREE_FIELD_PADDING_X)
-        .h(size::TREE_ROW_HEIGHT - size::TREE_OUTLINE_INSET_Y * 2.)
+        // Ends where the shapes of the rows around it end.
+        .mr(size::TREE_ROW_INSET_X - size::TREE_PADDING_X)
+        .h(size::TREE_ROW_HEIGHT - size::TREE_ROW_INSET_Y * 2.)
         .px(size::TREE_FIELD_PADDING_X - size::BORDER)
         .flex()
         .items_center()

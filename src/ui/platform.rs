@@ -15,6 +15,31 @@ fn hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
     ))
 }
 
+/// "Animation effects" is off in the Windows settings, so nothing should slide.
+#[cfg(windows)]
+pub fn animations_off() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+
+    let mut on = windows::core::BOOL(1);
+    // SAFETY: this action writes one BOOL to the pointer, which outlives the call.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut on).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && !on.as_bool()
+}
+
+#[cfg(not(windows))]
+pub fn animations_off() -> bool {
+    false
+}
+
 /// Restores the window if it is minimized and brings it to the front. Windows allows this
 /// only when the program the user just started has passed its right to do so on, as memoR
 /// started again does before handing over its files; otherwise the taskbar button flashes.

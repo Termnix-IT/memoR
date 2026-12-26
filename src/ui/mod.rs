@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Action, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
@@ -54,7 +54,7 @@ use files::file_label;
 use find_bar::FindBar;
 use go_to_line::LineBox;
 use quick_open::QuickOpen;
-use sidebar::{Sidebar, SidebarResize};
+use sidebar::{Sidebar, SidebarResize, Slide};
 use status_bar::{Notice, StatusBar, StatusButton, StatusItem, group_digits};
 use tab_bar::{Breadcrumb, TabBar, TabDrop, TabItem};
 use title_bar::CaptionButtons;
@@ -387,6 +387,43 @@ impl Tab {
     }
 }
 
+/// Where the text stands between the sidebar and the window's right edge. The breadcrumb lines
+/// up with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextColumn {
+    /// The widest it gets. It is narrower where there is less room.
+    width: Pixels,
+    /// How far in it starts while the sidebar slides; in the middle at other times.
+    left: Option<Pixels>,
+}
+
+impl TextColumn {
+    fn centered(width: Pixels) -> Self {
+        Self { width, left: None }
+    }
+
+    /// While `sidebar` slides beside the text in a window `viewport` wide. The column keeps the
+    /// width it has with the sidebar open, so the text wraps anew once at most instead of on
+    /// every frame, and its left edge moves from the one place to the other without a jump.
+    fn sliding(width: Pixels, viewport: Pixels, sidebar: Pixels, openness: f32) -> Self {
+        let fit = |area: Pixels| width.min(area - dims::EDITOR_MIN_PADDING_X * 2.);
+        let left = |area: Pixels| (area - fit(area)) / 2.;
+        let (open, closed) = (viewport - sidebar, viewport);
+        Self {
+            width: fit(open),
+            left: Some((left(closed) + (left(open) - left(closed)) * openness).round()),
+        }
+    }
+
+    /// Lays out `area`, a row with the column in it.
+    fn place(self, area: Div) -> Div {
+        match self.left {
+            Some(left) => area.pl(left).pr(dims::EDITOR_MIN_PADDING_X),
+            None => area.justify_center().px(dims::EDITOR_MIN_PADDING_X),
+        }
+    }
+}
+
 pub struct MemorWindow {
     focus_handle: FocusHandle,
     /// Held by the part of the sidebar under its header, so the keys reach the tree.
@@ -398,6 +435,8 @@ pub struct MemorWindow {
     /// text (see `sidebar::overlay_width`). Implies `sidebar_open`; dropped once the window
     /// is wide enough, where the sidebar goes beside the text again.
     sidebar_overlay: bool,
+    /// The sidebar is on its way open or closed; `sidebar_open` already says which.
+    sidebar_slide: Option<Slide>,
     /// The width chosen by dragging the sidebar's edge. A narrow window shows the sidebar
     /// narrower, without changing this.
     sidebar_width: Pixels,
@@ -612,6 +651,7 @@ impl MemorWindow {
             // Vault mode shows the tree by default; Notepad mode starts with just the text.
             sidebar_open: vault_root.is_some(),
             sidebar_overlay: false,
+            sidebar_slide: None,
             sidebar_width: dims::SIDEBAR_WIDTH,
             sidebar_grab: Rc::default(),
             other_sidebar_open: vault_root.is_none(),
@@ -769,6 +809,7 @@ impl MemorWindow {
         }
         // Files may have changed while it was closed; there is no file watching in v0.1.
         self.tree_stale |= open && !self.sidebar_shown(window);
+        self.slide_sidebar(open, window);
         self.sidebar_open = open;
         // Over the text if the window is too narrow for it beside the text; `render` drops
         // this otherwise.
@@ -790,8 +831,22 @@ impl MemorWindow {
         if self.tree_focus.contains_focused(window, cx) {
             self.focus_active(window, cx);
         }
+        self.slide_sidebar(false, window);
         self.sidebar_overlay = false;
         cx.notify();
+    }
+
+    /// Starts moving the sidebar open or closed from where it is now. Call it before changing
+    /// whether it is shown. It does not move with "Animation effects" off in Windows.
+    fn slide_sidebar(&mut self, open: bool, window: &Window) {
+        let now = Instant::now();
+        let from = match &self.sidebar_slide {
+            Some(slide) => slide.openness(now),
+            None if self.sidebar_shown(window) => 1.,
+            None => 0.,
+        };
+        let slide = Slide::new(from, open, now);
+        self.sidebar_slide = (!slide.done(now) && !platform::animations_off()).then_some(slide);
     }
 
     fn set_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
@@ -877,9 +932,26 @@ impl Render for MemorWindow {
             self.sidebar_overlay = true;
         }
         let sidebar_shown = self.sidebar_open && (docked_width.is_some() || self.sidebar_overlay);
+        let now = Instant::now();
+        let was_sliding = self.sidebar_slide.is_some();
+        // A window resized on the way may no longer have the sidebar beside the text, or may
+        // have it there again.
+        self.sidebar_slide =
+            (self.sidebar_slide).filter(|slide| viewport == self.viewport && !slide.done(now));
+        let slide = self.sidebar_slide;
+        let openness = match &slide {
+            Some(slide) => {
+                window.request_animation_frame();
+                slide.openness(now)
+            }
+            None if sidebar_shown => 1.,
+            None => 0.,
+        };
+        let docked_slide = slide.filter(|_| docked_width.is_some());
         // The tab bar holds the sidebar toggle while the sidebar is not beside the text; the
-        // sidebar over the text covers it with its own, so the tabs stay put.
-        let tab_bar_toggle = !sidebar_shown || docked_width.is_none();
+        // sidebar over the text covers it with its own, so the tabs stay put. While the sidebar
+        // slides, the window draws the toggle over both, so it neither moves nor fades.
+        let tab_bar_toggle = docked_width.is_none() || (!sidebar_shown && docked_slide.is_none());
         // Resizing the window, the scroll arrows appearing, or an earlier tab growing or
         // shrinking, moves the tabs and can push the active tab out of view.
         let floors: Vec<bool> = (self.tabs.iter().enumerate())
@@ -889,6 +961,7 @@ impl Render for MemorWindow {
         let overflow =
             tab_bar::Overflow::read(&self.tab_scroll, self.tab_overflow.arrows, arrows_width);
         if viewport != self.viewport
+            || was_sliding
             || overflow.arrows != self.tab_overflow.arrows
             || floors != self.tab_floors
         {
@@ -912,7 +985,7 @@ impl Render for MemorWindow {
                 this.update(cx, |_, cx| cx.notify()).ok();
             }
         });
-        let tree = sidebar_shown.then(|| {
+        let tree = (sidebar_shown || slide.is_some()).then(|| {
             let title =
                 (self.tree.as_ref()).map(|tree| SharedString::from(file_label(tree.root())));
             (title, self.tree_element(window, cx))
@@ -921,7 +994,13 @@ impl Render for MemorWindow {
         self.reveal_selected_match(window);
         let find_bar = self.find_bar_element(window, cx);
         let wheel_zoom = self.wheel_zoom_listener(cx);
-        let theme = Theme::global(cx);
+        let theme = Theme::global(cx).clone();
+        let column = match docked_width.filter(|_| docked_slide.is_some()) {
+            Some(sidebar) => {
+                TextColumn::sliding(theme.column_width(), viewport.width, sidebar, openness)
+            }
+            None => TextColumn::centered(theme.column_width()),
+        };
         let active = self.tabs.get(self.active);
 
         let mut status: Vec<StatusItem> = Vec::new();
@@ -979,7 +1058,11 @@ impl Render for MemorWindow {
         let notice = self.notice.clone().or_else(|| self.standing_notice.clone());
 
         let editor_area = match active.map(|tab| &tab.body) {
-            Some(Body::Ready { editor, .. }) => div().size_full().child(editor.clone()),
+            Some(Body::Ready { editor, .. }) => {
+                let editor = editor.clone();
+                editor.update(cx, |editor, _| editor.set_column(column));
+                div().size_full().child(editor)
+            }
             Some(Body::Unreadable) => div()
                 .size_full()
                 .bg(color::surface_bg())
@@ -1015,8 +1098,13 @@ impl Render for MemorWindow {
             }
         };
         // The sidebar over the text dims the rest of the window, as the Ctrl+P box does.
-        let overlay = sidebar_shown && docked_width.is_none();
-        let tab_bar_scrim = scrim.or(overlay.then(color::quick_open_scrim));
+        // The scrim comes and goes with the sidebar.
+        let overlay_scrim = Rgba {
+            a: color::quick_open_scrim().a * openness,
+            ..color::quick_open_scrim()
+        };
+        let overlay = openness > 0. && docked_width.is_none();
+        let tab_bar_scrim = scrim.or(overlay.then_some(overlay_scrim));
         let tab_bar = TabBar::new(items, self.active, self.tab_scroll.clone())
             .dimmed(tab_bar_scrim)
             .overflow(self.tab_overflow)
@@ -1066,7 +1154,16 @@ impl Render for MemorWindow {
             })
             .when(tab_bar_toggle, |bar| {
                 bar.on_toggle_sidebar(toggle_sidebar.clone())
+            })
+            .when(docked_slide.is_some(), |bar| {
+                bar.sidebar_toggle_room((dims::SIDEBAR_TOGGLE_ROOM * (1. - openness)).round())
             });
+        let sliding_toggle = slide.map(|slide| {
+            let rest = title_bar::under_scrim(title_bar::icon_color(window), scrim);
+            sidebar::sliding_toggle(rest, slide.opening(), Rc::new(toggle_sidebar.clone()))
+        });
+        let sidebar_width = docked_width
+            .unwrap_or_else(|| sidebar::overlay_width(self.sidebar_width, viewport.width));
         let vault = self.vault_root.is_some();
         // Items can be made once the tree's folder has been read.
         let can_create = self.tree.as_ref().is_some_and(Tree::root_read);
@@ -1102,12 +1199,25 @@ impl Render for MemorWindow {
             })
             .vault(vault)
             .dimmed(scrim)
-            .width(
-                docked_width
-                    .unwrap_or_else(|| sidebar::overlay_width(self.sidebar_width, viewport.width)),
-            )
+            .width(sidebar_width)
             .focus(self.tree_focus.clone(), cx.listener(Self::on_tree_key_down))
-            .on_toggle(toggle_sidebar.clone())
+            .on_settings({
+                let this = this.clone();
+                move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.open_config(&OpenConfig, window, cx);
+                        this.close_sidebar_overlay(window, cx);
+                    });
+                }
+            })
+            .when(slide.is_none(), |sidebar| {
+                sidebar.on_toggle(toggle_sidebar.clone())
+            })
+        });
+        let sidebar = sidebar.map(|sidebar| match &slide {
+            Some(slide) => sidebar::sliding(sidebar, sidebar_width, openness, slide.opening())
+                .into_any_element(),
+            None => sidebar.into_any_element(),
         });
         let (docked_sidebar, overlay_sidebar) = match docked_width {
             Some(_) => (sidebar, None),
@@ -1121,15 +1231,19 @@ impl Render for MemorWindow {
                     div()
                         .absolute()
                         .inset_0()
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.close_sidebar_overlay(window, cx);
-                            }),
-                        )
-                        .child(title_bar::scrim_below(color::quick_open_scrim()))
-                        .child(title_bar::over_layer())
+                        .child(title_bar::scrim_below(overlay_scrim))
+                        // On its way out it no longer keeps the pointer from the text.
+                        .when(sidebar_shown, |layer| {
+                            layer
+                                .occlude()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_sidebar_overlay(window, cx);
+                                    }),
+                                )
+                                .child(title_bar::over_layer())
+                        })
                         // Over the layer's title bar too, which would otherwise make all of
                         // the sidebar's header move the window, toggle included.
                         .child(
@@ -1147,7 +1261,7 @@ impl Render for MemorWindow {
         // Not during a drag, so a file let go over the edge still lands; the drag of the
         // edge itself goes on without it. The sidebar over the text keeps its width.
         let resize_handle = docked_width
-            .filter(|_| sidebar_shown && !cx.has_active_drag())
+            .filter(|_| sidebar_shown && slide.is_none() && !cx.has_active_drag())
             .map(|docked_width| {
                 let this = this.clone();
                 let resize = this.clone();
@@ -1171,7 +1285,10 @@ impl Render for MemorWindow {
                 .and_then(|tab| tab.path.as_deref())
                 .map(|path| workspace::breadcrumb(Some(root), path))
                 .unwrap_or_default();
-            Breadcrumb::new(segments.into_iter().map(SharedString::from).collect())
+            Breadcrumb::new(
+                segments.into_iter().map(SharedString::from).collect(),
+                column,
+            )
         });
 
         let root = editor::on_search_shortcuts(div(), {
@@ -1250,6 +1367,7 @@ impl Render for MemorWindow {
             )
             .children(resize_handle)
             .children(overlay_sidebar)
+            .children(sliding_toggle)
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
             .children(self.vault_search.as_ref().map(|(view, _)| view.clone()))
             .children(self.go_to_line.as_ref().map(|(view, _)| view.clone()))
@@ -1268,10 +1386,27 @@ impl Render for MemorWindow {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Bounds, point, px, size};
+    use gpui::{Bounds, Pixels, point, px, size};
 
-    use super::initial_window_bounds;
+    use super::{TextColumn, initial_window_bounds};
     use crate::theme::size as dims;
+
+    /// The slide hands over to the resting layout at both ends without moving the text's left
+    /// edge, whether the window has room to spare or the sidebar narrows the column.
+    #[test]
+    fn the_text_stays_put_where_a_slide_starts_and_ends() {
+        let (width, sidebar) = (px(760.), px(240.));
+        let resting = |area: Pixels| ((area - width.min(area - px(64.))) / 2.).round();
+        for viewport in [px(1600.), px(960.), px(700.)] {
+            let left = |openness| {
+                let column = TextColumn::sliding(width, viewport, sidebar, openness);
+                assert!(column.width <= viewport - sidebar - px(64.));
+                column.left.unwrap()
+            };
+            assert_eq!(left(0.), resting(viewport));
+            assert_eq!(left(1.), resting(viewport - sidebar));
+        }
+    }
 
     #[test]
     fn a_roomy_work_area_gets_the_default_size_centered() {

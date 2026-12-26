@@ -144,6 +144,13 @@ pub mod color {
     pub fn chrome_text() -> Rgba {
         rgb(tone().chrome_text)
     }
+    /// A name in the tree under the mouse: halfway to the open file's.
+    pub fn chrome_text_hover() -> Rgba {
+        chrome_text().blend(Rgba {
+            a: 0.5,
+            ..chrome_text_current()
+        })
+    }
     /// Inactive tabs, the status bar, the breadcrumb's folders and the sidebar's messages.
     pub fn chrome_text_quiet() -> Rgba {
         rgb(tone().chrome_text_quiet)
@@ -193,11 +200,16 @@ pub mod color {
     pub fn hover_bg() -> Rgba {
         rgba(0xE2DFD912)
     }
+    /// A row of the tree under the mouse: fainter than [`hover_bg`], as the pointer crosses many
+    /// rows on its way, and well below [`selected_bg`].
+    pub fn chrome_hover_bg() -> Rgba {
+        rgba(0xE2DFD90D)
+    }
     /// An inactive tab under the mouse: between `chrome_bg` and `surface_bg`, so it does not
     /// pass for the active tab, as [`hover_bg`] would. Opaque, as it is also behind a close
     /// button laid over the end of the tab's name, which it hides.
     pub fn tab_hover_bg() -> Rgba {
-        chrome_bg().blend(rgba(0xE2DFD90D))
+        chrome_bg().blend(chrome_hover_bg())
     }
     /// `tab_hover_bg` fully transparent: the far end of the fade before that button.
     pub fn tab_hover_bg_clear() -> Rgba {
@@ -282,6 +294,14 @@ pub mod color {
     }
     pub fn chrome_markdown_icon() -> Rgba {
         rgb(tone().markdown_icon)
+    }
+    /// The icon of the open file in the tree, brighter along with its name.
+    pub fn chrome_icon_current(markdown: bool) -> Rgba {
+        if markdown {
+            markdown_marker()
+        } else {
+            text_muted()
+        }
     }
     /// Icons in the Vault search. Dimmer than [`accent`], which a list full of notes would
     /// otherwise wear out.
@@ -369,7 +389,7 @@ pub mod size {
     pub const TAB_SHRUNK_MIN_WIDTH: Pixels = px(100.);
     /// The accent line along the top of the selected tab.
     pub const TAB_ACCENT_HEIGHT: Pixels = px(2.);
-    /// The accent line down the left of the open file's row and of the row Enter picks.
+    /// The accent line down the left of the row Enter picks, and the bar in the open file's row.
     pub const ROW_ACCENT_WIDTH: Pixels = px(2.);
     /// Padding before a tab's name.
     pub const TAB_PADDING_X: Pixels = px(12.);
@@ -391,9 +411,14 @@ pub mod size {
     /// beside the title row hides the sidebar, and opening it lays it over the text.
     pub const SIDEBAR_MIN_WIDTH: Pixels = px(160.);
     pub const SIDEBAR_MAX_WIDTH: Pixels = px(600.);
+    /// The strip along the sidebar's bottom with the settings button.
+    pub const SIDEBAR_FOOTER_HEIGHT: Pixels = px(36.);
     /// The strip that takes the pointer over the sidebar's right border, centered on it.
     pub const SIDEBAR_RESIZE_HANDLE: Pixels = px(6.);
     pub const ICON_BUTTON: Pixels = px(28.);
+    /// The room the sidebar toggle takes at the start of the tab bar: the button and 4px on
+    /// each side.
+    pub const SIDEBAR_TOGGLE_ROOM: Pixels = px(36.);
     /// The width of a `border_*_1()` line, for layout math around one.
     pub const BORDER: Pixels = px(1.);
     /// The line between two inactive tabs, shorter than the tab and centered in it.
@@ -424,20 +449,24 @@ pub mod size {
     pub const BUTTON_PADDING_X: Pixels = px(14.);
     pub const BUTTON_RADIUS: Pixels = px(4.);
     pub const BREADCRUMB_HEIGHT: Pixels = px(28.);
-    pub const TREE_ROW_HEIGHT: Pixels = px(26.);
+    pub const TREE_ROW_HEIGHT: Pixels = px(28.);
+    /// The rounded shape behind a row of the tree, under the mouse or of the open file, stops
+    /// this far inside the row. The outline of the row the keys act on follows it. The whole
+    /// row still takes the click.
+    pub const TREE_ROW_INSET_X: Pixels = px(6.);
+    pub const TREE_ROW_INSET_Y: Pixels = px(1.);
+    pub const TREE_ROW_RADIUS: Pixels = px(5.);
+    /// The accent bar at the left of the open file's shape.
+    pub const TREE_ROW_ACCENT_HEIGHT: Pixels = px(14.);
     /// Indent per folder level in the tree.
     pub const TREE_INDENT: Pixels = px(14.);
     /// Space between a tree row's icon and its name.
     pub const TREE_ICON_GAP: Pixels = px(6.);
     /// Between the mark of a notice and its text.
     pub const NOTICE_ICON_GAP: Pixels = px(6.);
-    pub const TREE_PADDING_X: Pixels = px(10.);
+    pub const TREE_PADDING_X: Pixels = px(12.);
     /// Space between the sidebar header and the first row of the tree.
     pub const TREE_PADDING_TOP: Pixels = px(4.);
-    /// How far the outline of the row the keys act on sits inside the row: off the window's
-    /// edge and the sidebar's border at the sides, and clear of the next row's background.
-    pub const TREE_OUTLINE_INSET_X: Pixels = px(4.);
-    pub const TREE_OUTLINE_INSET_Y: Pixels = px(1.);
     /// The space inside the frame of the field a name is typed in, in the tree, border
     /// included. The frame starts this much before where the name would, so typed text sits
     /// where the name was.
@@ -503,6 +532,16 @@ pub mod size {
     pub const TITLE_BAR_DRAG_MIN_WIDTH: Pixels = px(48.);
     /// The space between the check mark's column and the encoding name.
     pub const MENU_CHECK_GAP: Pixels = px(8.);
+}
+
+/// How long things take to move.
+pub mod motion {
+    use std::time::Duration;
+
+    /// The sidebar all the way open. Quick, as writing waits for it.
+    pub const SIDEBAR_OPEN: Duration = Duration::from_millis(220);
+    /// All the way closed: quicker, as what leaves needs no reading.
+    pub const SIDEBAR_CLOSE: Duration = Duration::from_millis(180);
 }
 
 /// UI text sizes in logical pixels (body text lives in [`Theme`] because config can change it).

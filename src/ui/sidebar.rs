@@ -1,9 +1,10 @@
 //! Toggleable left sidebar: a header with the folder name and the buttons that make a note
-//! or a folder, then the file tree or a message, and the strip over its right border that
-//! changes its width.
+//! or a folder, then the file tree or a message, a footer with the settings button, and the
+//! strip over its right border that changes its width. [`Slide`] opens and closes it.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, FocusHandle, InteractiveElement as _,
@@ -12,11 +13,14 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
-use super::tab_bar::{ClickHandler, icon_button, sidebar_toggle_icon, title_row_min_width};
+use super::tab_bar::{
+    ClickHandler, icon_button, plain_icon_button, sidebar_toggle_icon, title_row_min_width,
+};
 use super::title_bar::{self, drag_area};
+use super::tooltip::Tooltip;
 use super::{OpenFile, icon};
-use crate::assets::icon::{FILE_ADD, FOLDER_ADD, VAULT};
-use crate::theme::{color, size, text};
+use crate::assets::icon::{FILE_ADD, FOLDER_ADD, SETTINGS, VAULT};
+use crate::theme::{color, motion, size, text};
 
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 type MenuHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
@@ -43,6 +47,7 @@ pub struct Sidebar {
     on_new: Option<(ClickHandler, ClickHandler)>,
     /// A right click under the header, outside the tree's items.
     on_context_menu: Option<MenuHandler>,
+    on_settings: Option<ClickHandler>,
 }
 
 impl Sidebar {
@@ -63,6 +68,7 @@ impl Sidebar {
             on_key_down: None,
             on_new: None,
             on_context_menu: None,
+            on_settings: None,
         }
     }
 
@@ -83,6 +89,12 @@ impl Sidebar {
         f: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_context_menu = Some(Rc::new(f));
+        self
+    }
+
+    /// Shows the footer's settings button.
+    pub fn on_settings(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_settings = Some(Rc::new(f));
         self
     }
 
@@ -128,7 +140,8 @@ impl Sidebar {
     }
 
     /// The header keeps the toggle at the window's top-left corner, where the tab bar
-    /// shows it while the sidebar is closed.
+    /// shows it while the sidebar is closed. Without this, its place stays empty (see
+    /// [`sliding_toggle`]).
     pub fn on_toggle(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(f));
         self
@@ -157,14 +170,15 @@ impl RenderOnce for Sidebar {
                     .items_center()
                     .gap_1()
                     .text_color(color::chrome_text_quiet())
-                    .when_some(self.on_toggle, |header, on_toggle| {
-                        header.child(icon_button(
+                    .map(|header| match self.on_toggle {
+                        Some(on_toggle) => header.child(icon_button(
                             "toggle-sidebar",
                             sidebar_toggle_icon(),
                             rest,
-                            "サイドバーを閉じる（Ctrl+B）",
+                            CLOSE_LABEL,
                             on_toggle,
-                        ))
+                        )),
+                        None => header.child(div().flex_none().size(size::ICON_BUTTON)),
                     })
                     .child(
                         // The name, with the Vault mark, set apart from the toggle so the
@@ -251,7 +265,137 @@ impl RenderOnce for Sidebar {
                         ),
                     }),
             )
+            .children(self.on_settings.map(|on_settings| {
+                // Right under the toggle, in a strip as high as the header.
+                div()
+                    .flex_none()
+                    .h(size::SIDEBAR_FOOTER_HEIGHT)
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .child(
+                        plain_icon_button(
+                            "settings",
+                            icon(SETTINGS, size::ICON),
+                            color::chrome_icon(),
+                            on_settings,
+                        )
+                        .tooltip(Tooltip::above_sidebar_footer("設定（Ctrl+,）")),
+                    )
+            }))
     }
+}
+
+pub const OPEN_LABEL: &str = "サイドバーを開く（Ctrl+B）";
+const CLOSE_LABEL: &str = "サイドバーを閉じる（Ctrl+B）";
+
+/// The sidebar on its way open or closed.
+#[derive(Clone, Copy)]
+pub struct Slide {
+    /// How far open it was at `start`: 0 is closed, 1 is open.
+    from: f32,
+    opening: bool,
+    start: Instant,
+}
+
+impl Slide {
+    /// From `from`, which is part of the way when the toggle is pressed again during a slide.
+    pub fn new(from: f32, opening: bool, start: Instant) -> Self {
+        Self {
+            from,
+            opening,
+            start,
+        }
+    }
+
+    pub fn opening(&self) -> bool {
+        self.opening
+    }
+
+    fn end(&self) -> f32 {
+        if self.opening { 1. } else { 0. }
+    }
+
+    /// Part of the way takes that part of the time, so turning back is not slower.
+    fn duration(&self) -> Duration {
+        let whole = if self.opening {
+            motion::SIDEBAR_OPEN
+        } else {
+            motion::SIDEBAR_CLOSE
+        };
+        whole.mul_f32((self.end() - self.from).abs())
+    }
+
+    pub fn done(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) >= self.duration()
+    }
+
+    /// How far open it is. It sets off softly, gets most of the way early and settles into
+    /// place.
+    pub fn openness(&self, now: Instant) -> f32 {
+        if self.done(now) {
+            return self.end();
+        }
+        let passed = now.saturating_duration_since(self.start).as_secs_f32();
+        let time = passed / self.duration().as_secs_f32();
+        let left = (1. - time.powf(1.4)).powi(3);
+        self.end() + (self.from - self.end()) * left
+    }
+}
+
+/// `sidebar`, `width` wide, as far open as `openness`. It stays where it is and is uncovered
+/// from the left, so no name in it moves. Nothing in it can be pressed on its way out.
+pub fn sliding(sidebar: Sidebar, width: Pixels, openness: f32, opening: bool) -> Div {
+    div()
+        .flex_none()
+        .relative()
+        // Whole pixels, so the text beside it stays sharp.
+        .w((width * openness).round())
+        .h_full()
+        .overflow_hidden()
+        .bg(color::chrome_bg())
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .opacity(openness)
+                .child(sidebar),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h_full()
+                .w(size::BORDER)
+                .bg(color::border()),
+        )
+        .when(!opening, |sidebar| {
+            sidebar.child(div().absolute().inset_0().occlude())
+        })
+}
+
+/// The toggle while the sidebar slides: at rest it is in the sidebar's header or
+/// in the tab bar, at this same place, but neither has all of it on the way.
+pub fn sliding_toggle(rest: Rgba, opening: bool, on_toggle: ClickHandler) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .h(size::TAB_BAR_HEIGHT)
+        .w(size::SIDEBAR_TOGGLE_ROOM)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon_button(
+            "toggle-sidebar",
+            sidebar_toggle_icon(),
+            rest,
+            if opening { CLOSE_LABEL } else { OPEN_LABEL },
+            on_toggle,
+        ))
 }
 
 /// Does what Ctrl+O does, for those who look for something to click.
@@ -362,12 +506,47 @@ pub fn resize_handle(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use gpui::px;
 
     use super::{
-        docked_width, overlay_width, restored_width, title_row_min_width, width_after_drag,
+        Slide, docked_width, overlay_width, restored_width, title_row_min_width, width_after_drag,
     };
-    use crate::theme::size;
+    use crate::theme::{motion, size};
+
+    #[test]
+    fn a_slide_runs_from_closed_to_open_and_stops_there() {
+        let start = Instant::now();
+        let slide = Slide::new(0., true, start);
+        assert_eq!(slide.openness(start), 0.);
+        let halfway = slide.openness(start + motion::SIDEBAR_OPEN / 2);
+        assert!(halfway > 0.5 && halfway < 1.);
+        assert!(!slide.done(start + motion::SIDEBAR_OPEN / 2));
+        assert!(slide.done(start + motion::SIDEBAR_OPEN));
+        assert_eq!(slide.openness(start + Duration::from_secs(60)), 1.);
+    }
+
+    /// Pressing the toggle again on the way turns back from there, without a jump and in the
+    /// part of the time that is left to cover.
+    #[test]
+    fn a_slide_turns_back_from_where_it_was() {
+        let start = Instant::now();
+        let turn = start + motion::SIDEBAR_OPEN / 4;
+        let openness = Slide::new(0., true, start).openness(turn);
+        let back = Slide::new(openness, false, turn);
+        assert_eq!(back.openness(turn), openness);
+        assert!(back.done(turn + motion::SIDEBAR_CLOSE.mul_f32(openness)));
+        assert_eq!(back.openness(turn + motion::SIDEBAR_CLOSE), 0.);
+    }
+
+    /// Already there: over at once, without dividing by a duration of zero.
+    #[test]
+    fn a_slide_with_no_way_to_go_is_done() {
+        let start = Instant::now();
+        assert!(Slide::new(1., true, start).done(start));
+        assert_eq!(Slide::new(1., true, start).openness(start), 1.);
+    }
 
     #[test]
     fn a_wide_window_shows_the_chosen_width() {

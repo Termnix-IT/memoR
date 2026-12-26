@@ -13,9 +13,9 @@ use gpui::{
     prelude::FluentBuilder, px, radians,
 };
 
-use super::icon;
 use super::title_bar::{self, drag_area};
 use super::tooltip::Tooltip;
+use super::{TextColumn, icon};
 use crate::assets::icon::{CHEVRON_RIGHT, SIDEBAR_TOGGLE, TAB_ADD, TAB_CLOSE};
 use crate::theme::{Theme, color, size, text};
 
@@ -179,6 +179,9 @@ pub struct TabBar {
     /// `Some` while the sidebar is closed; when open, the sidebar header holds the toggle
     /// so the button never moves.
     on_toggle_sidebar: Option<ClickHandler>,
+    /// Room left at the start of the bar while the sidebar slides (see
+    /// [`TabBar::sidebar_toggle_room`]).
+    toggle_room: Pixels,
     overflow: Overflow,
     /// Where the tab being dragged would land, to mark the gap.
     drop: Option<TabDrop>,
@@ -199,6 +202,7 @@ impl TabBar {
             on_context_menu: Rc::new(|_, _, _, _| {}),
             on_new: Rc::new(|_, _| {}),
             on_toggle_sidebar: None,
+            toggle_room: Pixels::ZERO,
             overflow: Overflow::default(),
             drop: None,
             on_drag_over: Rc::new(|_, _, _| {}),
@@ -271,6 +275,13 @@ impl TabBar {
         self.on_toggle_sidebar = Some(Rc::new(f));
         self
     }
+
+    /// Leaves `room` before the tabs: while the sidebar slides, the window draws the toggle
+    /// itself, and the tabs move to or from their place beside it.
+    pub fn sidebar_toggle_room(mut self, room: Pixels) -> Self {
+        self.toggle_room = room;
+        self
+    }
 }
 
 /// A square, borderless button that only shows a background on hover, and `tooltip` when
@@ -282,10 +293,19 @@ pub(super) fn icon_button(
     tooltip: &'static str,
     on_click: ClickHandler,
 ) -> impl IntoElement {
+    plain_icon_button(id, glyph, rest, on_click).tooltip(Tooltip::below_tab_bar(tooltip))
+}
+
+/// [`icon_button`] without the tooltip, for a button elsewhere than in the title bar.
+pub(super) fn plain_icon_button(
+    id: &'static str,
+    glyph: Svg,
+    rest: Rgba,
+    on_click: ClickHandler,
+) -> Stateful<Div> {
     div()
         .id(id)
         .group(id)
-        .tooltip(Tooltip::below_tab_bar(tooltip))
         .flex_none()
         .size(size::ICON_BUTTON)
         .flex()
@@ -738,6 +758,9 @@ impl RenderOnce for TabBar {
                     .min_w_0()
                     .flex()
                     .items_center()
+                    .when(self.toggle_room > Pixels::ZERO, |bar| {
+                        bar.child(div().flex_none().w(self.toggle_room))
+                    })
                     .when_some(self.on_toggle_sidebar, |bar, on_toggle| {
                         // Before the left arrow, a line keeps the toggle apart from the arrows
                         // that move the tabs, as the sidebar's border does while it is open.
@@ -755,7 +778,7 @@ impl RenderOnce for TabBar {
                                     "toggle-sidebar",
                                     sidebar_toggle_icon(),
                                     rest,
-                                    "サイドバーを開く（Ctrl+B）",
+                                    super::sidebar::OPEN_LABEL,
                                     on_toggle,
                                 )),
                         )
@@ -836,17 +859,18 @@ impl RenderOnce for TabBar {
 #[derive(IntoElement)]
 pub struct Breadcrumb {
     segments: Vec<SharedString>,
+    /// The text's, which it lines up with.
+    column: TextColumn,
 }
 
 impl Breadcrumb {
-    pub fn new(segments: Vec<SharedString>) -> Self {
-        Self { segments }
+    pub fn new(segments: Vec<SharedString>, column: TextColumn) -> Self {
+        Self { segments, column }
     }
 }
 
 impl RenderOnce for Breadcrumb {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let max_width = Theme::global(cx).column_width();
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         // One line of text, cut at the start when too long: a file outside the Vault shows
         // its absolute path, and the file name at the end must stay visible.
         let line = self.segments.last().map(|name| {
@@ -864,13 +888,12 @@ impl RenderOnce for Breadcrumb {
             .h(size::BREADCRUMB_HEIGHT)
             .flex()
             .items_center()
-            .justify_center()
-            .px(size::EDITOR_MIN_PADDING_X)
+            .map(|line| self.column.place(line))
             .bg(color::surface_bg())
             .child(
                 div()
                     .w_full()
-                    .max_w(max_width)
+                    .max_w(self.column.width)
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()

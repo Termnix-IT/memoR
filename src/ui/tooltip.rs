@@ -54,9 +54,24 @@ impl Tooltip {
     pub(super) fn above_status_bar(
         text: impl Into<SharedString>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        Self::above_bottom(size::STATUS_BAR_HEIGHT, text)
+    }
+
+    /// The same for the button in the sidebar's footer.
+    pub(super) fn above_sidebar_footer(
+        text: impl Into<SharedString>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        Self::above_bottom(size::SIDEBAR_FOOTER_HEIGHT, text)
+    }
+
+    /// Clear of a bar this high along the bottom of the window.
+    fn above_bottom(
+        bar_height: Pixels,
+        text: impl Into<SharedString>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
         let text = text.into();
         move |window, cx| {
-            let bar_top = window.viewport_size().height - size::STATUS_BAR_HEIGHT;
+            let bar_top = window.viewport_size().height - bar_height;
             let lift = (window.mouse_position().y - bar_top + size::MENU_OFFSET).max(Pixels::ZERO);
             cx.new(|_| Tooltip {
                 text: text.clone(),

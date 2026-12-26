@@ -19,6 +19,7 @@ pub mod icon {
     pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
     pub const NOTICE_ERROR: &str = "icons/notice-error.svg";
     pub const SEARCH: &str = "icons/search.svg";
+    pub const SETTINGS: &str = "icons/settings.svg";
     pub const SIDEBAR_TOGGLE: &str = "icons/sidebar-toggle.svg";
     pub const TAB_ADD: &str = "icons/tab-add.svg";
     pub const TAB_CLOSE: &str = "icons/tab-close.svg";
@@ -45,6 +46,7 @@ const FILES: &[(&str, &[u8])] = files![
     "icons/folder-open.svg",
     "icons/notice-error.svg",
     "icons/search.svg",
+    "icons/settings.svg",
     "icons/sidebar-toggle.svg",
     "icons/tab-add.svg",
     "icons/tab-close.svg",
@@ -92,6 +94,7 @@ mod tests {
             icon::FOLDER,
             icon::FOLDER_OPEN,
             icon::SEARCH,
+            icon::SETTINGS,
             icon::SIDEBAR_TOGGLE,
             icon::TAB_ADD,
             icon::TAB_CLOSE,
