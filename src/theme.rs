@@ -28,6 +28,9 @@ struct Tone {
     chrome_icon_off: u32,
     folder_icon: u32,
     markdown_icon: u32,
+    line_number: u32,
+    /// The number of the line the caret is in.
+    line_number_current: u32,
 }
 
 /// The tone in use, picked by eye over the milder ones below. What surrounds the text stays far
@@ -45,6 +48,8 @@ const STRONG: Tone = Tone {
     chrome_icon_off: 0x45423E,
     folder_icon: 0x6D5E49,
     markdown_icon: 0x485F6C,
+    line_number: 0x6B6760,
+    line_number_current: 0xA8A49C,
 };
 
 /// Milder than [`STRONG`], for comparing: quiet text keeps 4.5:1 on both backgrounds, and icons
@@ -63,6 +68,8 @@ const MEDIUM: Tone = Tone {
     chrome_icon_off: 0x5E5A54,
     folder_icon: 0x836F54,
     markdown_icon: 0x5A7888,
+    line_number: 0x76726C,
+    line_number_current: 0xB5B1A9,
 };
 
 /// Milder than [`MEDIUM`], for comparing.
@@ -80,6 +87,8 @@ const SOFT: Tone = Tone {
     chrome_icon_off: 0x625F59,
     folder_icon: 0x9A815F,
     markdown_icon: 0x5F7F90,
+    line_number: 0x827E77,
+    line_number_current: 0xC4C0B8,
 };
 
 #[cfg(not(debug_assertions))]
@@ -270,6 +279,15 @@ pub mod color {
         rgb(tone().caret)
     }
 
+    /// Line numbers, there when looked for: 2.9:1 on the editor, about as far back as icons.
+    pub fn line_number() -> Rgba {
+        rgb(tone().line_number)
+    }
+    /// The number of the line the caret is in: a step brighter, still well below the text.
+    pub fn line_number_current() -> Rgba {
+        rgb(tone().line_number_current)
+    }
+
     /// Markdown: the text of a heading, a shade brighter than the body.
     pub fn heading() -> Rgba {
         rgb(0xFAF8F4)
@@ -436,6 +454,10 @@ pub mod size {
     pub const TAB_CLOSE_ICON: Pixels = px(12.);
     pub const EDITOR_MIN_PADDING_X: Pixels = px(32.);
     pub const EDITOR_PADDING_TOP: Pixels = px(24.);
+    /// Between the line numbers and the text, up to a zoom of 100% (see `Theme`).
+    pub const LINE_NUMBER_GAP: Pixels = px(16.);
+    /// Kept free left of the widest line number where there is little room.
+    pub const LINE_NUMBER_EDGE: Pixels = px(12.);
     pub const WINDOW_WIDTH: Pixels = px(960.);
     pub const WINDOW_HEIGHT: Pixels = px(680.);
     pub const WINDOW_MIN_WIDTH: Pixels = px(480.);
@@ -628,6 +650,17 @@ impl Theme {
     /// The text column's width at the current zoom.
     pub fn column_width(&self) -> Pixels {
         self.editor_max_width * self.zoom_factor()
+    }
+
+    /// The size of the line numbers at the current zoom, a little below the text's.
+    pub fn line_number_size(&self) -> Pixels {
+        self.text_size() * 0.8
+    }
+
+    /// Between the line numbers and the text. It grows with the text, or the two would crowd
+    /// together at a large zoom, but does not shrink with it.
+    pub fn line_number_gap(&self) -> Pixels {
+        size::LINE_NUMBER_GAP * self.zoom_factor().max(1.)
     }
 
     fn zoom_factor(&self) -> f32 {

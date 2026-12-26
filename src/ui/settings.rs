@@ -340,6 +340,7 @@ enum Control {
     LineHeight,
     EditorMaxWidth,
     SoftWrap,
+    LineNumbers,
     LineEnding,
     VaultMode,
     VaultFolder,
@@ -451,7 +452,7 @@ impl Settings {
                 Control::LineHeight,
                 Control::EditorMaxWidth,
             ],
-            Category::Editor => vec![Control::SoftWrap, Control::LineEnding],
+            Category::Editor => vec![Control::SoftWrap, Control::LineNumbers, Control::LineEnding],
             Category::Vault if lists_all(&self.config.files.extensions) => {
                 vec![Control::VaultMode, Control::VaultFolder, Control::AllFiles]
             }
@@ -578,6 +579,9 @@ impl Settings {
             Control::Categories => self.move_cursor(false, window, cx),
             Control::Font | Control::FallbackFont => self.toggle_picker(control, window, cx),
             Control::SoftWrap => self.change(Change::SoftWrap(!self.config.editor.soft_wrap), cx),
+            Control::LineNumbers => {
+                self.change(Change::LineNumbers(!self.config.editor.line_numbers), cx);
+            }
             Control::LineEnding => {
                 let other = match self.config.editor.default_line_ending {
                     LineEnding::Crlf => LineEnding::Lf,
@@ -893,6 +897,14 @@ impl Settings {
                     "長い行を折り返す",
                     Some("Alt+Zでも切り替えられます。".into_any_element()),
                     self.toggle(Control::SoftWrap, self.config.editor.soft_wrap, cx),
+                ),
+                row(
+                    "行番号を表示する",
+                    Some(
+                        "本文の左に表示します。折り返した行は、まとめて1行と数えます。"
+                            .into_any_element(),
+                    ),
+                    self.toggle(Control::LineNumbers, self.config.editor.line_numbers, cx),
                 ),
                 row(
                     "新しいファイルの改行コード",

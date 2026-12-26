@@ -56,6 +56,7 @@ impl Default for Appearance {
 #[serde(default)]
 pub struct EditorConfig {
     pub soft_wrap: bool,
+    pub line_numbers: bool,
     pub default_line_ending: LineEnding,
 }
 
@@ -63,6 +64,7 @@ impl Default for EditorConfig {
     fn default() -> Self {
         Self {
             soft_wrap: true,
+            line_numbers: false,
             default_line_ending: LineEnding::Crlf,
         }
     }
@@ -114,6 +116,7 @@ pub enum Change {
     LineHeight(f32),
     EditorMaxWidth(f32),
     SoftWrap(bool),
+    LineNumbers(bool),
     DefaultLineEnding(LineEnding),
     VaultEnabled(bool),
     VaultRoot(String),
@@ -137,6 +140,7 @@ impl Change {
             Change::LineHeight(height) => config.appearance.line_height = height,
             Change::EditorMaxWidth(width) => config.appearance.editor_max_width = width,
             Change::SoftWrap(on) => config.editor.soft_wrap = on,
+            Change::LineNumbers(on) => config.editor.line_numbers = on,
             Change::DefaultLineEnding(ending) => config.editor.default_line_ending = ending,
             Change::VaultEnabled(on) => config.vault.enabled = on,
             Change::VaultRoot(path) => config.vault.root_path = path,
@@ -327,9 +331,11 @@ mod tests {
             "later = 1\n[editor]\nsoft_wrap = false\nminimap = true\n[vault]\nroot_path = 'D:\\Notes'\n",
         )
         .unwrap();
+        assert!(!load_from(&path).0.editor.line_numbers);
         save_to(
             &path,
             &[
+                Change::LineNumbers(true),
                 Change::LineHeight(1.5),
                 Change::LineHeight(9.),
                 Change::VaultEnabled(true),
@@ -338,6 +344,7 @@ mod tests {
         .unwrap();
         let (config, broken) = load_from(&path);
         assert!(!broken && !config.editor.soft_wrap && config.vault.enabled);
+        assert!(config.editor.line_numbers);
         assert_eq!(config.vault.root_path, "D:\\Notes");
         assert_eq!(config.appearance.line_height, 3.);
         let table = parse_table(&std::fs::read(&path).unwrap()).unwrap();

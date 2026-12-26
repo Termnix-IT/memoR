@@ -7,11 +7,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Edges, Entity, EntityInputHandler as _,
+    AnyElement, App, AppContext as _, ContentMask, Context, Edges, Entity, EntityInputHandler as _,
     EventEmitter, Focusable as _, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement as _, Pixels, Render, Rgba, ScrollHandle, Styled as _,
-    Subscription, UnderlineStyle, UniformListScrollHandle, Window, div, point,
-    prelude::FluentBuilder as _, px, relative, transparent_black,
+    KeyBinding, MouseButton, ParentElement as _, Pixels, Point, Render, Rgba, ScrollHandle,
+    ShapedLine, SharedString, Styled as _, Subscription, TextAlign, TextRun, UnderlineStyle,
+    UniformListScrollHandle, Window, canvas, div, point, prelude::FluentBuilder as _, px, relative,
+    transparent_black,
 };
 use gpui_base::input::{
     Enter, Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
@@ -200,7 +201,7 @@ impl Editor {
             decorated: false,
             saved,
             restore_cursor,
-            column: TextColumn::centered(Pixels::MAX),
+            column: TextColumn::centered(Pixels::MAX, px(0.)),
             _subscriptions: vec![subscription],
         };
         editor.refresh_stats(cx);
@@ -837,22 +838,104 @@ impl Render for Editor {
                 if !focus.contains_focused(window, cx) {
                     focus.focus(window, cx);
                 }
+                // The window would take the focus for itself next.
+                window.prevent_default();
             })
             .flex()
-            .map(|area| self.column.place(area))
             .bg(color::surface_bg())
             .text_color(color::text())
             .font(theme.font.clone())
             .text_size(theme.text_size())
             .line_height(relative(theme.line_height))
-            .child(
-                div()
+            .map(|area| {
+                let text = div()
+                    .relative()
                     .h_full()
-                    .w_full()
-                    .max_w(self.column.width)
-                    .child(Textarea::new(&self.input)),
-            )
+                    .child(Textarea::new(&self.input))
+                    // After the text, whose places in this frame it goes by.
+                    .when(self.column.gutter > px(0.), |text| {
+                        text.child(line_numbers(&self.input, self.column.gutter, theme))
+                    });
+                self.column.place(area, text)
+            })
     }
+}
+
+/// Room for this many digits is kept in a short text too, so that it does not move sideways
+/// as it grows.
+const LINE_NUMBER_MIN_DIGITS: u32 = 3;
+
+/// How wide the numbers of a text with `lines` lines are, with the gap before the text.
+pub fn gutter_width(lines: usize, theme: &Theme, window: &Window) -> Pixels {
+    let digits = (lines.max(1).ilog10() + 1).max(LINE_NUMBER_MIN_DIGITS);
+    let text_system = window.text_system();
+    let font = text_system.resolve_font(&theme.font);
+    let digit = ('0'..='9')
+        .map(|digit| text_system.layout_width(font, theme.line_number_size(), digit))
+        .fold(px(0.), Pixels::max);
+    (digit * digits as f32).ceil() + theme.line_number_gap()
+}
+
+/// The numbers of the lines on screen, hanging left of the text in a strip `width` wide. Each
+/// takes the place gpui-base has just laid its line out in, so they cannot drift apart however
+/// the text is scrolled, wrapped or zoomed. A wrapped line has its number at its first row.
+fn line_numbers(input: &Entity<TextareaState>, width: Pixels, theme: &Theme) -> impl IntoElement {
+    let input = input.clone();
+    let font = theme.font.clone();
+    let (text_size, number_size) = (theme.text_size(), theme.line_number_size());
+    let gap = theme.line_number_gap();
+    canvas(
+        move |bounds, window, cx| {
+            let state = input.read(cx);
+            let (Some(rows), Some(line_height)) = (state.visible_row_range(), state.line_height())
+            else {
+                return Vec::new();
+            };
+            let current = state.text().offset_to_point(state.cursor()).row;
+            let shape = |label: SharedString, size: Pixels, color: Rgba| {
+                let run = TextRun {
+                    len: label.len(),
+                    font: font.clone(),
+                    color: color.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window.text_system().shape_line(label, size, &[run], None)
+            };
+            // How far below the middle of its row a line of text stands. From the shaped lines, as
+            // the font's own metrics are off by enough to round to another pixel.
+            let below_middle = |line: &ShapedLine| (line.ascent - line.descent) / 2.;
+            let body = below_middle(&shape("0".into(), text_size, color::text()));
+            let right = bounds.right() - gap;
+            rows.filter_map(|row| {
+                let top = state.row_bounds(row)?.top();
+                let color = if row == current {
+                    color::line_number_current()
+                } else {
+                    color::line_number()
+                };
+                let line = shape((row + 1).to_string().into(), number_size, color);
+                // The smaller digits stand on the line the text stands on.
+                let drop = body - below_middle(&line);
+                Some((point(right - line.width, top + drop), line_height, line))
+            })
+            .collect()
+        },
+        |bounds, lines: Vec<(Point<Pixels>, Pixels, ShapedLine)>, window, cx| {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                for (origin, line_height, line) in lines {
+                    line.paint(origin, line_height, TextAlign::Left, None, window, cx)
+                        .ok();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .bottom_0()
+    .left(-width)
+    .w(width)
 }
 
 pub enum SearchFieldEvent {

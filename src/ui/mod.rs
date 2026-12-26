@@ -395,33 +395,67 @@ impl Tab {
 pub struct TextColumn {
     /// The widest it gets. It is narrower where there is less room.
     width: Pixels,
+    /// How wide the line numbers beside it are, with the gap before the text; 0 without them.
+    gutter: Pixels,
     /// How far in it starts while the sidebar slides; in the middle at other times.
     left: Option<Pixels>,
 }
 
 impl TextColumn {
-    fn centered(width: Pixels) -> Self {
-        Self { width, left: None }
+    fn centered(width: Pixels, gutter: Pixels) -> Self {
+        Self {
+            width,
+            gutter,
+            left: None,
+        }
+    }
+
+    /// The least room left of the text. The line numbers hang in the margin, so where that is
+    /// wide enough already the text stays in the place it has without them.
+    fn margin(gutter: Pixels) -> Pixels {
+        if gutter > Pixels::ZERO {
+            dims::EDITOR_MIN_PADDING_X.max(gutter + dims::LINE_NUMBER_EDGE)
+        } else {
+            dims::EDITOR_MIN_PADDING_X
+        }
     }
 
     /// While `sidebar` slides beside the text in a window `viewport` wide. The column keeps the
     /// width it has with the sidebar open, so the text wraps anew once at most instead of on
     /// every frame, and its left edge moves from the one place to the other without a jump.
-    fn sliding(width: Pixels, viewport: Pixels, sidebar: Pixels, openness: f32) -> Self {
-        let fit = |area: Pixels| width.min(area - dims::EDITOR_MIN_PADDING_X * 2.);
-        let left = |area: Pixels| (area - fit(area)) / 2.;
+    fn sliding(
+        width: Pixels,
+        gutter: Pixels,
+        viewport: Pixels,
+        sidebar: Pixels,
+        openness: f32,
+    ) -> Self {
+        let margin = Self::margin(gutter);
+        let fit = |area: Pixels| width.min(area - margin - dims::EDITOR_MIN_PADDING_X);
+        let left = |area: Pixels| ((area - fit(area)) / 2.).max(margin);
         let (open, closed) = (viewport - sidebar, viewport);
         Self {
             width: fit(open),
+            gutter,
             left: Some((left(closed) + (left(open) - left(closed)) * openness).round()),
         }
     }
 
-    /// Lays out `area`, a row with the column in it.
-    fn place(self, area: Div) -> Div {
+    /// Puts `column` in its place in `area`, a row.
+    fn place(self, area: Div, column: Div) -> Div {
+        let column = column.w(self.width).min_w_0();
+        let space = |least: Pixels| div().flex_1().min_w(least);
         match self.left {
-            Some(left) => area.pl(left).pr(dims::EDITOR_MIN_PADDING_X),
-            None => area.justify_center().px(dims::EDITOR_MIN_PADDING_X),
+            Some(left) => area
+                .child(div().flex_none().w(left))
+                .child(column)
+                .child(space(dims::EDITOR_MIN_PADDING_X)),
+            // The spaces share what is left over, so the column is in the middle unless the
+            // line numbers need more than their half.
+            None => area
+                .child(space(Self::margin(self.gutter)))
+                .child(column)
+                .child(space(dims::EDITOR_MIN_PADDING_X)),
         }
     }
 }
@@ -1019,13 +1053,18 @@ impl Render for MemorWindow {
         let find_bar = self.find_bar_element(window, cx);
         let wheel_zoom = self.wheel_zoom_listener(cx);
         let theme = Theme::global(cx).clone();
-        let column = match docked_width.filter(|_| docked_slide.is_some()) {
-            Some(sidebar) => {
-                TextColumn::sliding(theme.column_width(), viewport.width, sidebar, openness)
-            }
-            None => TextColumn::centered(theme.column_width()),
-        };
         let active = self.tabs.get(self.active);
+        let gutter = active
+            .and_then(Tab::editor)
+            .filter(|_| self.config.editor.line_numbers)
+            .map_or(Pixels::ZERO, |editor| {
+                editor::gutter_width(editor.read(cx).stats().lines, &theme, window)
+            });
+        let width = theme.column_width();
+        let column = match docked_width.filter(|_| docked_slide.is_some()) {
+            Some(sidebar) => TextColumn::sliding(width, gutter, viewport.width, sidebar, openness),
+            None => TextColumn::centered(width, gutter),
+        };
 
         let mut status: Vec<StatusItem> = Vec::new();
         if let Some(tab) = active {
@@ -1421,15 +1460,20 @@ mod tests {
     #[test]
     fn the_text_stays_put_where_a_slide_starts_and_ends() {
         let (width, sidebar) = (px(760.), px(240.));
-        let resting = |area: Pixels| ((area - width.min(area - px(64.))) / 2.).round();
-        for viewport in [px(1600.), px(960.), px(700.)] {
-            let left = |openness| {
-                let column = TextColumn::sliding(width, viewport, sidebar, openness);
-                assert!(column.width <= viewport - sidebar - px(64.));
-                column.left.unwrap()
+        for (gutter, margin) in [(px(0.), px(32.)), (px(44.), px(56.))] {
+            let resting = |area: Pixels| {
+                let column = width.min(area - margin - px(32.));
+                ((area - column) / 2.).max(margin).round()
             };
-            assert_eq!(left(0.), resting(viewport));
-            assert_eq!(left(1.), resting(viewport - sidebar));
+            for viewport in [px(1600.), px(960.), px(700.)] {
+                let left = |openness| {
+                    let column = TextColumn::sliding(width, gutter, viewport, sidebar, openness);
+                    assert!(column.width <= viewport - sidebar - margin - px(32.));
+                    column.left.unwrap()
+                };
+                assert_eq!(left(0.), resting(viewport));
+                assert_eq!(left(1.), resting(viewport - sidebar));
+            }
         }
     }
 

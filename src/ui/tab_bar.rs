@@ -888,20 +888,19 @@ impl RenderOnce for Breadcrumb {
             .h(size::BREADCRUMB_HEIGHT)
             .flex()
             .items_center()
-            .map(|line| self.column.place(line))
             .bg(color::surface_bg())
-            .child(
-                div()
-                    .w_full()
-                    .max_w(self.column.width)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis_start()
-                    .text_size(text::UI_SMALL)
-                    .text_color(color::chrome_text_quiet())
-                    .children(line),
-            )
+            .map(|area| {
+                self.column.place(
+                    area,
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .text_size(text::UI_SMALL)
+                        .text_color(color::chrome_text_quiet())
+                        .children(line),
+                )
+            })
     }
 }
 
