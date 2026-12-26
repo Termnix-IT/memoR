@@ -21,7 +21,7 @@ cargo test
 
 ## 依存クレートの決まり
 
-- `gpui`、`gpui_platform`、`gpui-base`は、`Cargo.toml`で`=`を使って版を固定しています。`gpui-base`は`gpui`の版を完全一致で要求するため、版を上げるときは3つを同時に上げ、Rustの版も見直します。
+- `gpui`、`gpui_platform`、`gpui-base`は、`Cargo.toml`で`=`を使って版を固定しています。`gpui-base`は`gpui`の版を完全一致で要求するため、`gpui`の版を上げるときは3つを同時に上げ、Rustの版も見直します。`gpui-base`だけを上げるのは、要求する`gpui`の版が変わらないときに限ります。
 - 新しいクレートは、そのクレートを使い始めるPhaseで追加します。追加する前に、GPUIや標準ライブラリで足りないかを確かめ、採用の理由を`DESIGN.md`の「採用するクレート」に書きます。
 - SQLiteなどのデータベースは入れません（`DESIGN.md`の「やらないこと」）。
 

@@ -9,10 +9,10 @@ publish = false
 
 [dependencies]
 # gpui is pre-1.0 and gpui-base pins gpui =0.3.0, so all three are pinned exactly
-# and upgraded together. See DESIGN.md "技術構成".
+# and a new gpui means upgrading them together. See DESIGN.md "技術構成".
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
-gpui-base = "=1.0.0"
+gpui-base = "=1.1.0"
 # config.toml and session.json. All three were already in Cargo.lock (serde and
 # serde_json through gpui, toml 1.x as a build dependency of gpui).
 serde = { version = "1", features = ["derive"] }
