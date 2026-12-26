@@ -800,7 +800,7 @@ impl MemorWindow {
         }
     }
 
-    fn read_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn read_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         let Some(tree) = &mut self.tree else {
             return;
         };

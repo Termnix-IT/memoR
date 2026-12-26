@@ -9,9 +9,9 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Edges, Entity, EntityInputHandler as _,
     EventEmitter, Focusable as _, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement as _, Pixels, Render, Rgba, Styled as _, Subscription,
-    UnderlineStyle, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _, px,
-    relative, transparent_black,
+    KeyBinding, MouseButton, ParentElement as _, Pixels, Render, Rgba, ScrollHandle, Styled as _,
+    Subscription, UnderlineStyle, UniformListScrollHandle, Window, div, point,
+    prelude::FluentBuilder as _, px, relative, transparent_black,
 };
 use gpui_base::input::{
     Enter, Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
@@ -988,6 +988,13 @@ pub fn list_scrollbar(handle: &UniformListScrollHandle, always: bool) -> AnyElem
     } else {
         scrollbar.into_any_element()
     }
+}
+
+/// The same for a pane that scrolls as a whole.
+pub fn pane_scrollbar(handle: &ScrollHandle) -> AnyElement {
+    Scrollbar::vertical(handle)
+        .mode(ScrollbarMode::Always)
+        .into_any_element()
 }
 
 #[cfg(test)]

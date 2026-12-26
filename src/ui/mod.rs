@@ -1,6 +1,6 @@
 //! Main window: its state, actions, key bindings, notices and layout. The window's methods
 //! are split by topic into `tabs`, `files`, `disk`, `persistence`, `tree`, `quick_open`,
-//! `vault_search`, `go_to_line`, `display`, `encoding_menu`, `tree_edit` and `tree_menu`.
+//! `vault_search`, `settings`, `go_to_line`, `display`, `encoding_menu`, `tree_edit` and `tree_menu`.
 
 mod disk;
 mod display;
@@ -14,6 +14,7 @@ mod persistence;
 mod platform;
 mod prompt;
 mod quick_open;
+mod settings;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;
@@ -41,7 +42,7 @@ use gpui::{
     point, prelude::FluentBuilder, size, svg,
 };
 
-use crate::config::ConfigStatus;
+use crate::config::{Change, Config};
 use crate::document::{Decoded, Encoding, FileStamp, LineEnding, OpenError};
 use crate::instance::Inbox;
 use crate::session::SessionStore;
@@ -54,6 +55,7 @@ use files::file_label;
 use find_bar::FindBar;
 use go_to_line::LineBox;
 use quick_open::QuickOpen;
+use settings::Settings;
 use sidebar::{Sidebar, SidebarResize, Slide};
 use status_bar::{Notice, StatusBar, StatusButton, StatusItem, group_digits};
 use tab_bar::{Breadcrumb, TabBar, TabDrop, TabItem};
@@ -99,7 +101,7 @@ actions!(
         ZoomOut,
         ResetZoom,
         ToggleSoftWrap,
-        OpenConfig
+        OpenSettings
     ]
 );
 
@@ -159,7 +161,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl--", ZoomOut, context),
         KeyBinding::new("ctrl-0", ResetZoom, context),
         KeyBinding::new("alt-z", ToggleSoftWrap, context),
-        KeyBinding::new("ctrl-,", OpenConfig, context),
+        KeyBinding::new("ctrl-,", OpenSettings, context),
     ]);
     let digits = [
         "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
@@ -454,6 +456,9 @@ pub struct MemorWindow {
     tree_stale: bool,
     /// Numbers folder reads, so only the newest read of a folder is kept.
     tree_reads: u64,
+    /// Counts the changes of what is listed: other extensions, or another Vault. A folder read
+    /// under the older rules along with a rename, say, is read again.
+    listing_rules: u64,
     quick_open: Option<(Entity<QuickOpen>, Subscription)>,
     /// The Vault search (Ctrl+Shift+F), while it is open.
     vault_search: Option<(Entity<VaultSearch>, Subscription)>,
@@ -499,26 +504,41 @@ pub struct MemorWindow {
     closed_tabs: Vec<PathBuf>,
     active: usize,
     tab_scroll: ScrollHandle,
-    soft_wrap: bool,
-    /// `soft_wrap` was chosen with Alt+Z, in this run or an earlier one, and is kept in the
-    /// session. Until then config.toml decides, so editing it still takes effect.
-    soft_wrap_chosen: bool,
+    /// The settings in use.
+    config: Config,
+    /// Changes to `config` that the file does not have yet.
+    unsaved_config: Vec<Change>,
+    saving_config: bool,
+    /// Closing the window waits for the settings to be written.
+    close_after_config: bool,
+    /// config.toml could not be read, so the defaults are in use. The first change sets the
+    /// file aside.
+    config_broken: bool,
+    /// Wrapping goes into the session, as earlier versions kept it there and config.toml has
+    /// not taken it over yet.
+    wrap_in_session: bool,
+    settings: Option<(Entity<Settings>, Subscription)>,
+    /// Vault mode is on, but its folder is not there, so the window runs in Notepad mode.
+    vault_missing: bool,
+    /// The look for the Vault's folder after the settings changed.
+    vault_switch: Option<Task<()>>,
     /// Touchpad scrolling with Ctrl held that has not yet added up to a step of zoom.
     wheel_zoom: f32,
     /// How far the touchpad pinch has gone towards the next zoom step, as the logarithm of
     /// its scale.
     pinch_zoom: f32,
-    default_line_ending: LineEnding,
     /// `None` when another memoR owns the session; this window then asks before discarding.
     store: Option<Arc<SessionStore>>,
     session_seq: u64,
     pending_session_save: Option<Task<()>>,
     /// A condition that lasts, such as a broken config.toml.
     standing_notice: Option<Notice>,
+    /// `standing_notice` is about the settings, which can be put right in this run.
+    standing_from_config: bool,
     notice: Option<Notice>,
     notice_timer: Option<Task<()>>,
-    /// Counts the times a tab was picked or a file asked for, so that a file read slowly does
-    /// not come up over what was picked since.
+    /// Counts the times a tab was picked, a file asked for or the settings opened, so that a
+    /// file read slowly does not come up over what was picked since.
     pick_serial: u64,
     /// Counts the notices shown, to tell which came first.
     notice_serial: u64,
@@ -601,15 +621,8 @@ impl MemorWindow {
                 .unwrap_or(true)
         });
 
-        let config_notice = match &boot.config_status {
-            ConfigStatus::Invalid(_) => Some(Notice::error(
-                "config.tomlを読み込めなかったため、既定の設定で起動しました。",
-            )),
-            ConfigStatus::CreateFailed(_) => Some(Notice::error(
-                "config.tomlを作れなかったため、既定の設定で起動しました。",
-            )),
-            ConfigStatus::Loaded | ConfigStatus::Created => None,
-        };
+        let config_notice = (boot.config_broken)
+            .then(|| Notice::error("設定を読み込めなかったため、既定の設定で起動しました。"));
         let (store, session_notice) = match boot.session {
             SessionAccess::Owned(store) => (Some(store), None),
             // Nothing failed: another window owns the session.
@@ -626,6 +639,7 @@ impl MemorWindow {
                 )),
             ),
         };
+        let vault_missing = matches!(boot.vault, Vault::Missing);
         let (vault_root, vault_notice) = match boot.vault {
             Vault::Off => (None, None),
             Vault::Ready(root) => (Some(root), None),
@@ -640,6 +654,7 @@ impl MemorWindow {
         let config_notice = config_notice.or(vault_notice);
         // Text that will not be restored matters more than the config, so the session
         // notice stays; a config problem is then shown for a while instead.
+        let standing_from_config = session_notice.is_none() && config_notice.is_some();
         let (standing_notice, config_notice) = match session_notice {
             Some(notice) => (Some(notice), config_notice),
             None => (config_notice, None),
@@ -660,6 +675,7 @@ impl MemorWindow {
             tree: None,
             tree_stale: true,
             tree_reads: 0,
+            listing_rules: 0,
             quick_open: None,
             vault_search: None,
             last_vault_query: String::new(),
@@ -681,15 +697,22 @@ impl MemorWindow {
             closed_tabs: Vec::new(),
             active: 0,
             tab_scroll: ScrollHandle::new(),
-            soft_wrap: boot.config.editor.soft_wrap,
-            soft_wrap_chosen: false,
+            config: boot.config,
+            unsaved_config: Vec::new(),
+            saving_config: false,
+            close_after_config: false,
+            config_broken: boot.config_broken,
+            wrap_in_session: false,
+            settings: None,
+            vault_missing,
+            vault_switch: None,
             wheel_zoom: 0.,
             pinch_zoom: 0.,
-            default_line_ending: boot.config.editor.default_line_ending,
             store,
             session_seq: 0,
             pending_session_save: None,
             standing_notice,
+            standing_from_config,
             notice: None,
             notice_timer: None,
             pick_serial: 0,
@@ -892,6 +915,7 @@ impl MemorWindow {
         } else if self.quick_open.is_some()
             || self.vault_search.is_some()
             || self.go_to_line.is_some()
+            || self.settings.is_some()
         {
             Some(color::quick_open_scrim())
         } else {
@@ -1205,8 +1229,8 @@ impl Render for MemorWindow {
                 let this = this.clone();
                 move |window, cx| {
                     this.update(cx, |this, cx| {
-                        this.open_config(&OpenConfig, window, cx);
                         this.close_sidebar_overlay(window, cx);
+                        this.open_settings(&OpenSettings, window, cx);
                     });
                 }
             })
@@ -1321,7 +1345,7 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))
             .on_action(cx.listener(Self::toggle_soft_wrap))
-            .on_action(cx.listener(Self::open_config))
+            .on_action(cx.listener(Self::open_settings))
             // Files dropped anywhere on the window open in tabs, in the order given.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx);
@@ -1371,6 +1395,7 @@ impl Render for MemorWindow {
             .children(self.quick_open.as_ref().map(|(view, _)| view.clone()))
             .children(self.vault_search.as_ref().map(|(view, _)| view.clone()))
             .children(self.go_to_line.as_ref().map(|(view, _)| view.clone()))
+            .children(self.settings.as_ref().map(|(view, _)| view.clone()))
             .children(self.encoding_menu.as_ref().map(|(view, _)| view.clone()))
             .children(self.tree_menu.as_ref().map(|(view, _)| view.clone()))
             .children(self.tab_menu.as_ref().map(|(view, _)| view.clone()))

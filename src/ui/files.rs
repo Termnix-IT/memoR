@@ -7,7 +7,6 @@ use std::sync::PoisonError;
 use gpui::{PathPromptOptions, PromptButton, PromptLevel};
 
 use super::*;
-use crate::config::config_path;
 use crate::document::{self, DiskState, Encoding, GuardedWriteError, Unencodable};
 use crate::markdown;
 
@@ -56,7 +55,7 @@ impl MemorWindow {
         if paths.is_empty() {
             return;
         }
-        let default_line_ending = self.default_line_ending;
+        let default_line_ending = self.config.editor.default_line_ending;
         // Once something else is picked while a file is read, the user is typing there, so the
         // rest open without taking the keys.
         self.pick_serial += 1;
@@ -141,13 +140,7 @@ impl MemorWindow {
                 }
                 let index = this.index_of(&id);
                 let path = index.and_then(|index| this.tabs[index].path.as_deref());
-                let config = config_path().map(|config| path_key(&config));
-                if path.is_some() && path.map(path_key) == config {
-                    this.show_notice(
-                        Notice::done("保存しました。設定は、memoRを起動し直すと反映されます。"),
-                        cx,
-                    );
-                } else if let Some(path) = path.filter(|_| index != Some(this.active)) {
+                if let Some(path) = path.filter(|_| index != Some(this.active)) {
                     let text = format!("「{}」を保存しました。", file_label(path));
                     this.show_brief_notice(text, cx);
                 } else {
@@ -157,18 +150,6 @@ impl MemorWindow {
             .ok();
         })
         .detach();
-    }
-
-    /// Ctrl+,: opens config.toml in a tab, as memoR has no settings screen.
-    pub(super) fn open_config(
-        &mut self,
-        _: &OpenConfig,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(path) = config_path() {
-            self.open_paths(vec![path], window, cx);
-        }
     }
 
     /// Writes a tab to its file, asking for a path first when it has none (or for

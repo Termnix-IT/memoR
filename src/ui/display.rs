@@ -1,5 +1,5 @@
 //! How the body text is shown: its zoom and whether long lines wrap. Both apply to every
-//! tab and are kept in the session.
+//! tab; the session keeps the zoom and config.toml the wrapping.
 
 use gpui::{
     AnyElement, DispatchPhase, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase, canvas, px,
@@ -45,26 +45,24 @@ impl MemorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_soft_wrap(!self.soft_wrap, window, cx);
-        self.soft_wrap_chosen = true;
+        if self.closing {
+            return;
+        }
+        let soft_wrap = !self.config.editor.soft_wrap;
+        self.change_config(Change::SoftWrap(soft_wrap), window, cx);
         // Alt+Z is easy to press by mistake, and nothing else on screen says what changed.
-        let message = if self.soft_wrap {
+        let message = if soft_wrap {
             "折り返しをオンにしました。"
         } else {
             "折り返しをオフにしました。"
         };
         self.show_notice(Notice::info(message), cx);
-        self.schedule_session_save(cx);
     }
 
-    /// Tabs not loaded yet take `soft_wrap` when their editor is made.
-    pub(super) fn set_soft_wrap(
-        &mut self,
-        soft_wrap: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.soft_wrap = soft_wrap;
+    /// Wraps the open texts as the settings say. Tabs not loaded yet do so when their editor is
+    /// made.
+    pub(super) fn apply_soft_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let soft_wrap = self.config.editor.soft_wrap;
         for tab in &self.tabs {
             if let Some(editor) = tab.editor() {
                 editor.update(cx, |editor, cx| editor.set_soft_wrap(soft_wrap, window, cx));

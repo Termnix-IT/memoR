@@ -50,7 +50,7 @@ impl MemorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Body {
-        let soft_wrap = self.soft_wrap;
+        let soft_wrap = self.config.editor.soft_wrap;
         let markdown = path.is_some_and(markdown::is_markdown);
         let editor = cx.new(|cx| Editor::new(text, cursor, soft_wrap, markdown, window, cx));
         let id = id.to_string();
@@ -94,8 +94,18 @@ impl MemorWindow {
         };
         // Before any editor is made below, so each takes the recorded wrapping.
         if let Some(soft_wrap) = file.soft_wrap {
-            self.soft_wrap = soft_wrap;
-            self.soft_wrap_chosen = true;
+            // Earlier versions kept what Alt+Z chose here: it moves to config.toml. If that
+            // could not be read, it stays until the next change is saved and goes along with
+            // it, as saving now would set the file aside unasked.
+            self.wrap_in_session = true;
+            if self.config_broken {
+                self.config.editor.soft_wrap = soft_wrap;
+                self.unsaved_config.push(Change::SoftWrap(soft_wrap));
+            } else if soft_wrap == self.config.editor.soft_wrap {
+                self.wrap_in_session = false;
+            } else {
+                self.change_config(Change::SoftWrap(soft_wrap), window, cx);
+            }
         }
         if let Some(zoom) = file.zoom {
             Theme::global_mut(cx).zoom = crate::theme::zoom::clamp(zoom);
@@ -185,7 +195,7 @@ impl MemorWindow {
         } else {
             self.active + 1
         };
-        let line_ending = self.default_line_ending;
+        let line_ending = self.config.editor.default_line_ending;
         self.tabs.insert(
             insert_at,
             Tab::new(id, None, Encoding::Utf8, line_ending, body),
@@ -304,7 +314,7 @@ impl MemorWindow {
         let store = self.store.clone();
         let path = tab.path.clone();
         let encoding = tab.read_encoding();
-        let default_line_ending = self.default_line_ending;
+        let default_line_ending = self.config.editor.default_line_ending;
         let buffer_id = id.clone();
         let read = cx.background_spawn(async move {
             match (from_buffer, path) {

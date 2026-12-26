@@ -51,7 +51,7 @@ impl FileFilter {
         !Self::is_all(extension) && Self::bare(extension).is_empty()
     }
 
-    fn is_all(extension: &str) -> bool {
+    pub fn is_all(extension: &str) -> bool {
         matches!(extension.trim(), "*" | "*.*")
     }
 

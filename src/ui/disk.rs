@@ -95,7 +95,7 @@ impl MemorWindow {
             return;
         }
         self.checking = true;
-        let default_line_ending = self.default_line_ending;
+        let default_line_ending = self.config.editor.default_line_ending;
         let executor = cx.background_executor().clone();
         self.disk_check = Some(cx.spawn_in(window, async move |this, cx| {
             let results = cx

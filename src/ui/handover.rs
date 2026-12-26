@@ -63,8 +63,11 @@ impl MemorWindow {
     }
 
     /// A dialog is waiting for an answer (memoR's own or one of Windows' file dialogs), or
-    /// the window is closing.
+    /// the window is closing, if only once the settings are written.
     fn holds_handovers(&self, window: &Window) -> bool {
-        window.has_active_prompt() || self.native_dialogs.get() > 0 || self.closing
+        window.has_active_prompt()
+            || self.native_dialogs.get() > 0
+            || self.closing
+            || self.close_after_config
     }
 }

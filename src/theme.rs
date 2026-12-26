@@ -491,6 +491,34 @@ pub mod size {
     /// Line numbers are right-aligned in at least this width, so the lines after them start
     /// together.
     pub const VAULT_SEARCH_LINE_NUMBER_WIDTH: Pixels = px(36.);
+    /// The settings screen: categories on the left, their settings on the right.
+    pub const SETTINGS_WIDTH: Pixels = px(680.);
+    pub const SETTINGS_HEIGHT: Pixels = px(480.);
+    /// Between the screen and the window's edges when the window is small.
+    pub const SETTINGS_MARGIN: Pixels = px(16.);
+    pub const SETTINGS_RAIL_WIDTH: Pixels = px(152.);
+    /// The same in a window too narrow for the whole width.
+    pub const SETTINGS_RAIL_NARROW_WIDTH: Pixels = px(116.);
+    pub const SETTINGS_RAIL_PADDING: Pixels = px(12.);
+    pub const SETTINGS_CATEGORY_HEIGHT: Pixels = px(30.);
+    /// The strip with the category's name and the close button.
+    pub const SETTINGS_HEADER_HEIGHT: Pixels = px(48.);
+    /// Around the settings, and between them.
+    pub const SETTINGS_PADDING: Pixels = px(20.);
+    /// A setting's control goes under its name rather than leave the name less than this.
+    pub const SETTINGS_LABEL_MIN_WIDTH: Pixels = px(200.);
+    pub const SETTINGS_BUTTON_PADDING_X: Pixels = px(10.);
+    /// The font buttons, and the field for extensions.
+    pub const SETTINGS_FIELD_WIDTH: Pixels = px(208.);
+    /// The number between the two buttons that step it, and one side of a two-way switch.
+    pub const SETTINGS_VALUE_WIDTH: Pixels = px(60.);
+    /// The minus sign, as long as the plus in `tab-add.svg`.
+    pub const SETTINGS_MINUS_WIDTH: Pixels = px(10.);
+    pub const SETTINGS_TOGGLE_WIDTH: Pixels = px(36.);
+    pub const SETTINGS_TOGGLE_HEIGHT: Pixels = px(20.);
+    /// Between a toggle's edge and its knob.
+    pub const SETTINGS_TOGGLE_INSET: Pixels = px(4.);
+    pub const SETTINGS_FONT_ROWS: usize = 6;
     pub const FIND_BAR_WIDTH: Pixels = px(440.);
     /// Gap between the search bar and the top and right edges of the editor.
     pub const FIND_BAR_MARGIN: Pixels = px(12.);
@@ -635,8 +663,9 @@ pub mod zoom {
     }
 }
 
-/// Builds the [`Theme`] global. `families` is tried in order; families that are not
-/// installed are skipped because GPUI would otherwise fall back to its own default font.
+/// Builds the [`Theme`] global, keeping the zoom if there is one already. `families` is tried
+/// in order; families that are not installed are skipped because GPUI would otherwise fall back
+/// to its own default font.
 pub fn init(cx: &mut App, families: &[String], font_size: f32, line_height: f32, max_width: f32) {
     let installed = cx.text_system().all_font_names();
     // Take the platform's spelling: config may differ in case, and GPUI matches exactly.
@@ -676,12 +705,15 @@ pub fn init(cx: &mut App, families: &[String], font_size: f32, line_height: f32,
         })
         .unwrap_or_else(|| CAPTION_FONT_FAMILIES[1].to_string());
 
+    let zoom = cx
+        .try_global::<Theme>()
+        .map_or(zoom::DEFAULT, |theme| theme.zoom);
     cx.set_global(Theme {
         font: body,
         font_size: px(font_size),
         line_height,
         editor_max_width: px(max_width),
-        zoom: zoom::DEFAULT,
+        zoom,
         caption_font: caption_font.into(),
     });
 }

@@ -62,7 +62,7 @@ impl MemorWindow {
                 } else {
                     self.other_sidebar_open
                 },
-                soft_wrap: self.soft_wrap_chosen.then_some(self.soft_wrap),
+                soft_wrap: (self.wrap_in_session).then_some(self.config.editor.soft_wrap),
                 zoom: Some(Theme::global(cx).zoom),
                 // Whole pixels within the drag's bounds, so the cast loses nothing.
                 sidebar_width: Some(f32::from(self.sidebar_width).round() as u16),
@@ -124,6 +124,12 @@ impl MemorWindow {
     /// Saves the session (or, without one, asks about each unsaved tab), then closes.
     pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
+            return;
+        }
+        // What is still being typed in the settings counts, and has to reach the disk.
+        self.close_settings(window, cx);
+        if self.saving_config {
+            self.close_after_config = true;
             return;
         }
         // The tabs of an item being renamed or moved to the Recycle Bin are not settled yet.

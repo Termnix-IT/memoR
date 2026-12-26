@@ -324,6 +324,7 @@ impl MemorWindow {
         }
         let job_target = target.clone();
         let filter = self.file_filter.clone();
+        let rules = self.listing_rules;
         cx.spawn_in(window, async move |this, cx| {
             let (path, result, listing) = cx
                 .background_spawn(async move {
@@ -349,6 +350,7 @@ impl MemorWindow {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                let listing = listing.filter(|_| this.listing_rules == rules);
                 this.finish_edit(op, target, path, result, listing, from_blur, window, cx);
             })
             .ok();
@@ -357,6 +359,8 @@ impl MemorWindow {
         cx.notify();
     }
 
+    /// `listing` is the folder as read after the change, or `None` if it has to be read again,
+    /// as other files are to be listed by now.
     #[allow(clippy::too_many_arguments)]
     fn finish_edit(
         &mut self,
@@ -380,6 +384,7 @@ impl MemorWindow {
         let mut visible = false;
         let mut still_open = false;
         let mut field_focused = false;
+        let read_again = tree.is_some() && listing.is_none();
         if let Some(tree) = tree {
             if let (Some(parent), Some(Ok(entries))) = (&parent, listing) {
                 tree.install(parent, entries);
@@ -396,14 +401,20 @@ impl MemorWindow {
                 if let EditTarget::Rename { path: old, .. } = &target {
                     tree.rebase(old, &path);
                 }
-                visible = parent
-                    .as_deref()
-                    .is_some_and(|parent| tree.lists(parent, &path));
+                visible = if read_again {
+                    let (EditTarget::New { kind, .. } | EditTarget::Rename { kind, .. }) = &target;
+                    *kind == EntryKind::Dir || self.file_filter.shows(&path)
+                } else {
+                    (parent.as_deref()).is_some_and(|parent| tree.lists(parent, &path))
+                };
                 tree.select(path.clone());
                 if still_open {
                     tree.set_edit(None);
                 }
             }
+        }
+        if let Some(parent) = parent.filter(|_| read_again) {
+            self.read_folder(parent, cx);
         }
         match result {
             Ok(()) => {
@@ -614,6 +625,7 @@ impl MemorWindow {
             .collect();
         let target = path.clone();
         let filter = self.file_filter.clone();
+        let rules = self.listing_rules;
         cx.spawn_in(window, async move |this, cx| {
             let (result, listing, checked) = cx
                 .background_spawn(async move {
@@ -634,6 +646,7 @@ impl MemorWindow {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                let listing = listing.filter(|_| this.listing_rules == rules);
                 this.finish_trash(path, result, listing, checked, window, cx);
             })
             .ok();
@@ -641,6 +654,7 @@ impl MemorWindow {
         .detach();
     }
 
+    /// For `listing`, see `finish_edit`.
     fn finish_trash(
         &mut self,
         path: PathBuf,
@@ -654,12 +668,17 @@ impl MemorWindow {
         let name = file_label(&path);
         let gone = matches!(result, Ok(()) | Err(TrashError::DeletedForGood));
         let tree_focused = self.tree_focus.is_focused(window);
+        let mut read_again = None;
         if let Some(tree) = &mut self.tree {
             let row = tree.row_index(&path);
-            if let (Some(parent), Some(Ok(entries))) = (path.parent(), listing)
+            if let Some(parent) = path.parent()
                 && is_within(parent, tree.root())
             {
-                tree.install(parent, entries);
+                match listing {
+                    Some(Ok(entries)) => tree.install(parent, entries),
+                    Some(Err(_)) => {}
+                    None => read_again = Some(parent.to_path_buf()),
+                }
             }
             if gone {
                 tree.forget(&path);
@@ -667,6 +686,9 @@ impl MemorWindow {
                     tree.select_near(row);
                 }
             }
+        }
+        if let Some(parent) = read_again {
+            self.read_folder(parent, cx);
         }
         let mut kept_changed = false;
         if gone {

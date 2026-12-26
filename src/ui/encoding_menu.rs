@@ -109,7 +109,7 @@ impl MemorWindow {
         let started = (tab.version, tab.last_save, tab.dirty, tab.external);
         let writing = tab.writing.clone();
         let id = id.to_string();
-        let default_line_ending = self.default_line_ending;
+        let default_line_ending = self.config.editor.default_line_ending;
         cx.spawn_in(window, async move |this, cx| {
             if let Some(ask) = ask
                 && !matches!(ask.await, Ok(0))
@@ -364,7 +364,12 @@ impl EncodingMenu {
                 .rounded(size::BUTTON_RADIUS)
                 .map(|segment| {
                     if on {
-                        segment.bg(color::selected_bg()).text_color(color::text())
+                        // With a hover style, as in the settings: without one, the text stays
+                        // lit once the other answer is picked.
+                        segment
+                            .bg(color::selected_bg())
+                            .text_color(color::text())
+                            .hover(|segment| segment.bg(color::selected_bg()))
                     } else if enabled {
                         segment
                             .text_color(color::text_muted())

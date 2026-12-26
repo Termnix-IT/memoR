@@ -24,14 +24,15 @@ use std::sync::Arc;
 use gpui::{App, AppContext as _};
 use gpui_platform::application;
 
-use config::{Config, ConfigStatus};
+use config::Config;
 use document::{Decoded, OpenError};
 use session::{LoadError, SessionFile, SessionStore};
 
 /// Everything read before the first frame. Built on a background thread.
 pub struct Boot {
     pub config: Config,
-    pub config_status: ConfigStatus,
+    /// config.toml is there but could not be read, so `config` holds the defaults.
+    pub config_broken: bool,
     pub session: SessionAccess,
     pub restored: Option<SessionFile>,
     /// The last session could not be restored; the window starts empty.
@@ -54,7 +55,8 @@ pub enum Vault {
     Missing,
 }
 
-/// The configured Vault folder, checked once at startup.
+/// The configured Vault folder, checked at startup and when the settings change. Not on the UI
+/// thread: the folder may be on a network drive that is slow to answer.
 fn find_vault(config: &config::VaultConfig) -> Vault {
     if !config.enabled {
         return Vault::Off;
@@ -110,7 +112,7 @@ fn load_boot(
     mut session: SessionAccess,
     mut handover: Option<instance::Inbox>,
 ) -> Boot {
-    let (config, config_status) = config::load_or_create();
+    let (config, config_broken) = config::load();
     let default_line_ending = config.editor.default_line_ending;
 
     let (mut restored, mut restore_failed, mut unreadable) = (None, false, None);
@@ -162,7 +164,7 @@ fn load_boot(
     let vault = find_vault(&config.vault);
     Boot {
         config,
-        config_status,
+        config_broken,
         session,
         restored,
         restore_failed,
@@ -216,13 +218,9 @@ fn main() {
                     .await;
                 cx.update(|cx| {
                     let appearance = &boot.config.appearance;
-                    let families: Vec<String> = std::iter::once(appearance.font_family.clone())
-                        .chain(appearance.font_fallbacks.iter().cloned())
-                        .chain(theme::DEFAULT_FONT_FAMILIES.iter().map(|f| f.to_string()))
-                        .collect();
                     theme::init(
                         cx,
-                        &families,
+                        &appearance.families(),
                         appearance.font_size,
                         appearance.line_height,
                         appearance.editor_max_width,
