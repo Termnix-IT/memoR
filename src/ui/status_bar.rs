@@ -136,7 +136,7 @@ impl RenderOnce for StatusBar {
             .gap_4()
             .overflow_hidden()
             .bg(color::surface_bg())
-            .text_color(color::text_muted())
+            .text_color(color::chrome_text_quiet())
             .text_size(text::UI_SMALL)
             // Notices are brighter than the passive counts, so they are seen before they go;
             // a failure also takes a warm tone and a mark, so it does not rely on color alone.

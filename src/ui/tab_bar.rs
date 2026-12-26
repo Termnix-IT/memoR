@@ -375,7 +375,7 @@ fn close_button(index: usize, active: bool, on_close: IndexHandler) -> Stateful<
 /// The close button's cross, brighter while the pointer is on the button.
 fn close_icon(group: SharedString) -> Svg {
     icon(TAB_CLOSE, size::TAB_CLOSE_ICON)
-        .text_color(color::text_muted())
+        .text_color(color::chrome_icon())
         .group_hover(group, |style| style.text_color(color::text()))
 }
 
@@ -397,7 +397,7 @@ fn scroll_button(
             .flex()
             .items_center()
             .justify_center()
-            .child(arrow(side).text_color(color::text_disabled()))
+            .child(arrow(side).text_color(color::chrome_icon_off()))
             .into_any_element();
     }
     let scroll = scroll.clone();
@@ -583,10 +583,10 @@ impl RenderOnce for TabBar {
                 })
                 // The name brightens with the background on hover, so it keeps its contrast.
                 .when(!active, |tab| {
-                    tab.text_color(color::text_muted()).hover(|style| {
+                    tab.text_color(color::chrome_text_quiet()).hover(|style| {
                         style
-                            .bg(color::hover_bg())
-                            .text_color(color::text_secondary())
+                            .bg(color::tab_hover_bg())
+                            .text_color(color::chrome_text_current())
                     })
                 })
                 .on_click(move |_: &ClickEvent, window, cx| on_select(index, window, cx))
@@ -832,7 +832,7 @@ impl RenderOnce for TabBar {
 }
 
 /// The active file's path, shown under the tab bar in Vault mode and lined up with the text
-/// column. Folders are muted; the file name uses the body color.
+/// column. Folders are quiet; the file name is a step brighter, below the body text.
 #[derive(IntoElement)]
 pub struct Breadcrumb {
     segments: Vec<SharedString>,
@@ -854,7 +854,7 @@ impl RenderOnce for Breadcrumb {
             let text = self.segments.join("  /  ");
             let name = text.len() - name.len()..text.len();
             let bright = HighlightStyle {
-                color: Some(color::text().into()),
+                color: Some(color::chrome_text_current().into()),
                 ..HighlightStyle::default()
             };
             StyledText::new(text).with_highlights([(name, bright)])
@@ -876,7 +876,7 @@ impl RenderOnce for Breadcrumb {
                     .whitespace_nowrap()
                     .text_ellipsis_start()
                     .text_size(text::UI_SMALL)
-                    .text_color(color::text_muted())
+                    .text_color(color::chrome_text_quiet())
                     .children(line),
             )
     }

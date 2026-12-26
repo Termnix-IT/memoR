@@ -1101,7 +1101,7 @@ fn tree_row(
     match row {
         Row::Failed { depth } | Row::Empty { depth } => base(*depth)
             .text_size(text::UI_SMALL)
-            .text_color(color::text_muted())
+            .text_color(color::chrome_text_quiet())
             // Lined up with the names of the items that would be here.
             .child(div().flex_none().w(size::ICON * 2. + size::TREE_ICON_GAP))
             .child(if matches!(row, Row::Failed { .. }) {
@@ -1158,12 +1158,12 @@ fn tree_row(
                 .map(|row| {
                     if is_active {
                         row.bg(color::selected_bg())
-                            .text_color(color::text())
+                            .text_color(color::chrome_text_current())
                             .child(row_accent())
                     } else {
                         // Hover only tints the row; the open file alone gets bright text,
                         // so the two stay apart while the pointer moves over the tree.
-                        row.text_color(color::text_secondary())
+                        row.text_color(color::chrome_text())
                             .hover(|row| row.bg(color::hover_bg()))
                     }
                 })
@@ -1230,13 +1230,13 @@ fn row_icons(chevron: Option<&'static str>, kind_icon: &'static str) -> impl Int
         .items_center()
         .child(
             div().flex_none().size(size::ICON).children(
-                chevron.map(|path| icon(path, size::ICON).text_color(color::text_muted())),
+                chevron.map(|path| icon(path, size::ICON).text_color(color::chrome_icon())),
             ),
         )
         .child(icon(kind_icon, size::ICON).text_color(match kind_icon {
-            FILE_MARKDOWN => color::markdown_icon(),
-            FILE_TEXT => color::text_icon(),
-            _ => color::folder_icon(),
+            FILE_MARKDOWN => color::chrome_markdown_icon(),
+            FILE_TEXT => color::chrome_icon(),
+            _ => color::chrome_folder_icon(),
         }))
 }
 

@@ -4,22 +4,120 @@ use gpui::{
     App, Font, FontFallbacks, FontWeight, Global, Pixels, Rgba, SharedString, font, px, rgb, rgba,
 };
 
+/// How far the text being written stands out from everything around it. These are the colors
+/// to turn when the page should come forward or the rest should step back; UI code reads them
+/// through [`color`].
+struct Tone {
+    /// The editor and the active tab.
+    surface_bg: u32,
+    /// Body text and the active tab's name.
+    text: u32,
+    caret: u32,
+    /// The sidebar and the tab bar.
+    chrome_bg: u32,
+    /// The lines between panes and between tabs.
+    border: u32,
+    /// The open file's name in the tree and the breadcrumb.
+    chrome_text_current: u32,
+    /// The other names in the tree, and the sidebar's title.
+    chrome_text: u32,
+    /// Inactive tabs, the status bar, the breadcrumb's folders and the sidebar's messages.
+    chrome_text_quiet: u32,
+    chrome_icon: u32,
+    /// An icon with nothing to do, and every title bar icon while another window is in use.
+    chrome_icon_off: u32,
+    folder_icon: u32,
+    markdown_icon: u32,
+}
+
+/// The tone in use, picked by eye over the milder ones below. What surrounds the text stays far
+/// back, down to 3.5:1 for the status bar's text and about 3:1 for icons.
+const STRONG: Tone = Tone {
+    surface_bg: 0x22211F,
+    text: 0xF2EFE9,
+    caret: 0xA9D6EC,
+    chrome_bg: 0x100F0E,
+    border: 0x262421,
+    chrome_text_current: 0xB5B1A9,
+    chrome_text: 0x7F7B74,
+    chrome_text_quiet: 0x78746D,
+    chrome_icon: 0x625F59,
+    chrome_icon_off: 0x45423E,
+    folder_icon: 0x6D5E49,
+    markdown_icon: 0x485F6C,
+};
+
+/// Milder than [`STRONG`], for comparing: quiet text keeps 4.5:1 on both backgrounds, and icons
+/// 3:1.
+#[cfg(debug_assertions)]
+const MEDIUM: Tone = Tone {
+    surface_bg: 0x21201E,
+    text: 0xEDEAE4,
+    caret: 0x9CC9E0,
+    chrome_bg: 0x131211,
+    border: 0x292724,
+    chrome_text_current: 0xC4C0B8,
+    chrome_text: 0x948F88,
+    chrome_text_quiet: 0x8B8780,
+    chrome_icon: 0x76726C,
+    chrome_icon_off: 0x5E5A54,
+    folder_icon: 0x836F54,
+    markdown_icon: 0x5A7888,
+};
+
+/// Milder than [`MEDIUM`], for comparing.
+#[cfg(debug_assertions)]
+const SOFT: Tone = Tone {
+    surface_bg: 0x201F1D,
+    text: 0xE8E5DF,
+    caret: 0x8FBBD2,
+    chrome_bg: 0x151413,
+    border: 0x2B2926,
+    chrome_text_current: 0xCFCBC4,
+    chrome_text: 0x9E9A93,
+    chrome_text_quiet: 0x928E87,
+    chrome_icon: 0x827E77,
+    chrome_icon_off: 0x625F59,
+    folder_icon: 0x9A815F,
+    markdown_icon: 0x5F7F90,
+};
+
+#[cfg(not(debug_assertions))]
+fn tone() -> &'static Tone {
+    &STRONG
+}
+
+/// Debug builds take the tone from `MEMOR_TONE` (`soft` or `medium`), so that tones can be
+/// compared without a rebuild.
+#[cfg(debug_assertions)]
+fn tone() -> &'static Tone {
+    static TONE: std::sync::LazyLock<&Tone> =
+        std::sync::LazyLock::new(|| match std::env::var("MEMOR_TONE").as_deref() {
+            Ok("soft") => &SOFT,
+            Ok("medium") => &MEDIUM,
+            _ => &STRONG,
+        });
+    &TONE
+}
+
 /// Palette: warm ink surfaces with two accents. `accent`, an indigo grey, marks where the user
 /// is (the open file, the caret, the focus, the selection); `amber` marks what asks for a look
 /// (unsaved text, search matches). `CHROME_BG` is the sidebar / tab bar, `SURFACE_BG` the editor
-/// and the active tab, `POPUP_BG` everything that opens over them.
+/// and the active tab, `POPUP_BG` everything that opens over them. The `chrome_*` colors are for
+/// what surrounds the text and stay quieter than it; the `text_*` ones are for popups, which
+/// are read while they are open.
 pub mod color {
     use super::*;
 
     pub fn chrome_bg() -> Rgba {
-        rgb(0x171615)
+        rgb(tone().chrome_bg)
     }
     /// `chrome_bg` fully transparent: the far end of the fade where tabs are cut off.
     pub fn chrome_bg_clear() -> Rgba {
         clear(chrome_bg())
     }
     pub fn surface_bg() -> Rgba {
-        rgb(0x1F1E1C)
+        rgb(tone().surface_bg)
     }
     /// Boxes, menus, dialogs, the search bar and tooltips: a step lighter than the surfaces
     /// they open over, so they stand in front without a shadow.
@@ -27,21 +125,43 @@ pub mod color {
         rgb(0x2B2926)
     }
     pub fn border() -> Rgba {
-        rgb(0x2E2C29)
+        rgb(tone().border)
     }
     /// The edge of what has [`popup_bg`], and the lines and frames inside it.
     pub fn popup_border() -> Rgba {
         rgb(0x544F49)
     }
     pub fn text() -> Rgba {
-        rgb(0xE2DFD9)
+        rgb(tone().text)
     }
-    /// 5.5:1 on the editor and 4.8:1 on a popup.
+
+    /// The open file's name in the tree and the breadcrumb, and an inactive tab under the
+    /// mouse: the brightest name around the text, yet below the text and the active tab.
+    pub fn chrome_text_current() -> Rgba {
+        rgb(tone().chrome_text_current)
+    }
+    /// The other names in the tree, and the sidebar's title.
+    pub fn chrome_text() -> Rgba {
+        rgb(tone().chrome_text)
+    }
+    /// Inactive tabs, the status bar, the breadcrumb's folders and the sidebar's messages.
+    pub fn chrome_text_quiet() -> Rgba {
+        rgb(tone().chrome_text_quiet)
+    }
+    /// Icons in the title bar, the tabs and the tree.
+    pub fn chrome_icon() -> Rgba {
+        rgb(tone().chrome_icon)
+    }
+    /// An icon with nothing to do right now, such as a scroll arrow at the end.
+    pub fn chrome_icon_off() -> Rgba {
+        rgb(tone().chrome_icon_off)
+    }
+
+    /// The quieter text of popups, and an empty editor's messages: 4.8:1 on a popup.
     pub fn text_muted() -> Rgba {
         rgb(0x98948D)
     }
-    /// Names in the file tree: quieter than body text, so the open file stands out. Also
-    /// what muted text turns into on a hovered or selected row, where it needs more contrast.
+    /// What muted text turns into on a hovered or selected row, where it needs more contrast.
     pub fn text_secondary() -> Rgba {
         rgb(0xACA8A1)
     }
@@ -50,7 +170,7 @@ pub mod color {
     pub fn text_found() -> Rgba {
         rgb(0xD4D0C9)
     }
-    /// A control with nothing to do right now, such as a scroll arrow at the end.
+    /// A control of a popup with nothing to do right now.
     pub fn text_disabled() -> Rgba {
         rgb(0x7A766F)
     }
@@ -69,14 +189,15 @@ pub mod color {
         rgb(0xD98276)
     }
 
-    /// The text color, thinly, so hover adds no hue of its own.
+    /// A text color, thinly, so hover adds no hue of its own.
     pub fn hover_bg() -> Rgba {
         rgba(0xE2DFD912)
     }
-    /// `hover_bg` over `chrome_bg`, opaque: behind a close button laid over the end of a
-    /// hovered tab's name, which it hides.
+    /// An inactive tab under the mouse: between `chrome_bg` and `surface_bg`, so it does not
+    /// pass for the active tab, as [`hover_bg`] would. Opaque, as it is also behind a close
+    /// button laid over the end of the tab's name, which it hides.
     pub fn tab_hover_bg() -> Rgba {
-        rgb(0x252423)
+        chrome_bg().blend(rgba(0xE2DFD90D))
     }
     /// `tab_hover_bg` fully transparent: the far end of the fade before that button.
     pub fn tab_hover_bg_clear() -> Rgba {
@@ -132,13 +253,14 @@ pub mod color {
     pub fn matched_letters() -> Rgba {
         rgb(0xE0B278)
     }
+    /// [`accent`], brightened so the caret is found at once.
     pub fn caret() -> Rgba {
-        accent()
+        rgb(tone().caret)
     }
 
     /// Markdown: the text of a heading, a shade brighter than the body.
     pub fn heading() -> Rgba {
-        rgb(0xF2EFE9)
+        rgb(0xFAF8F4)
     }
     /// Markdown's own characters at the start of a line: `#`, `-`, `1.`, `>`. [`accent`]
     /// dimmed, so they give the page its rhythm and leave the words in front.
@@ -154,11 +276,15 @@ pub mod color {
         accent()
     }
 
-    /// Icons in the tree and the Vault search: folders apart from notes at a glance.
-    pub fn folder_icon() -> Rgba {
-        rgb(0xB8986E)
+    /// Icons in the tree: folders apart from notes at a glance, both behind their names.
+    pub fn chrome_folder_icon() -> Rgba {
+        rgb(tone().folder_icon)
     }
-    /// Dimmer than [`accent`], which a tree full of notes would otherwise wear out.
+    pub fn chrome_markdown_icon() -> Rgba {
+        rgb(tone().markdown_icon)
+    }
+    /// Icons in the Vault search. Dimmer than [`accent`], which a list full of notes would
+    /// otherwise wear out.
     pub fn markdown_icon() -> Rgba {
         markdown_marker()
     }

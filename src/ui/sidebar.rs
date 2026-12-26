@@ -156,7 +156,7 @@ impl RenderOnce for Sidebar {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_color(color::text_muted())
+                    .text_color(color::chrome_text_quiet())
                     .when_some(self.on_toggle, |header, on_toggle| {
                         header.child(icon_button(
                             "toggle-sidebar",
@@ -179,7 +179,8 @@ impl RenderOnce for Sidebar {
                             .gap(size::TREE_ICON_GAP)
                             .when(self.vault, |name| {
                                 name.child(
-                                    icon(VAULT, size::ICON).text_color(color::markdown_icon()),
+                                    icon(VAULT, size::ICON)
+                                        .text_color(color::chrome_markdown_icon()),
                                 )
                             })
                             .child(
@@ -187,7 +188,7 @@ impl RenderOnce for Sidebar {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(color::text_secondary())
+                                    .text_color(color::chrome_text())
                                     .children(self.title),
                             ),
                     )
@@ -237,7 +238,7 @@ impl RenderOnce for Sidebar {
                                 .flex()
                                 .flex_wrap()
                                 .content_start()
-                                .text_color(color::text_muted())
+                                .text_color(color::chrome_text_quiet())
                                 .text_size(text::UI_SMALL)
                                 .children(
                                     self.empty_message
@@ -263,7 +264,7 @@ fn open_button() -> impl IntoElement {
         .items_center()
         .rounded(size::BUTTON_RADIUS)
         .cursor_pointer()
-        .text_color(color::text())
+        .text_color(color::chrome_text_current())
         .bg(color::button())
         .hover(|button| button.bg(color::button_hover()))
         .child("ファイルを開く")

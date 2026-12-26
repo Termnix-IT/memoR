@@ -54,9 +54,9 @@ pub(super) fn keep_focus(_: &gpui::MouseDownEvent, window: &mut Window, _: &mut 
 /// title bar. Tab names stay readable.
 pub(super) fn icon_color(window: &Window) -> Rgba {
     if window.is_window_active() {
-        color::text_muted()
+        color::chrome_icon()
     } else {
-        color::text_disabled()
+        color::chrome_icon_off()
     }
 }
 
