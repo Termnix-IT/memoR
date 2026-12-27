@@ -59,6 +59,7 @@ impl MemorWindow {
             move |this, _, event: &EditorEvent, cx| match event {
                 EditorEvent::Changed => this.on_edited(&id, cx),
                 EditorEvent::Escaped => this.hide_find(cx),
+                EditorEvent::Refused => this.tell_edit_locked(cx),
             },
         );
         Body::Ready {
@@ -131,12 +132,13 @@ impl MemorWindow {
             tab.dirty = record.dirty;
             tab.encoding_picked = record.encoding_picked;
             tab.lossy = record.lossy;
+            tab.view = record.view;
             // Only unsaved text keeps the recorded stamp; a clean tab reads its file anew.
             tab.disk = record.disk.filter(|_| record.has_buffer);
             if index == active {
                 match active_body.take() {
                     Some(BootBody::Buffer(Ok(text))) => {
-                        tab.body = self.ready_body(
+                        let body = self.ready_body(
                             &tab.id,
                             tab.path.as_deref(),
                             &text,
@@ -144,6 +146,7 @@ impl MemorWindow {
                             window,
                             cx,
                         );
+                        tab.set_body(body, cx);
                         // Unsaved text is not what the file holds. An untitled tab with text
                         // has it to lose, even if the session was cut off before recording
                         // that it changed.
@@ -158,7 +161,7 @@ impl MemorWindow {
                         if decoded.lossy {
                             lossy.push((tab.path.clone().unwrap_or_default(), tab.encoding));
                         }
-                        tab.body = self.ready_body(
+                        let body = self.ready_body(
                             &tab.id,
                             tab.path.as_deref(),
                             &decoded.text,
@@ -166,6 +169,7 @@ impl MemorWindow {
                             window,
                             cx,
                         );
+                        tab.set_body(body, cx);
                     }
                     Some(BootBody::File(Err(error))) => {
                         // A clean file tab whose file is gone or changed into something
@@ -257,6 +261,7 @@ impl MemorWindow {
             return;
         }
         self.active = index;
+        self.drop_edit_locked_notice();
         self.pick_serial += 1;
         self.tab_scroll.scroll_to_item(index);
         self.start_loading(index, window, cx);
@@ -357,7 +362,7 @@ impl MemorWindow {
             BootBody::Buffer(Ok(text)) => {
                 let body = self.ready_body(id, path.as_deref(), &text, cursor, window, cx);
                 let tab = &mut self.tabs[index];
-                tab.body = body;
+                tab.set_body(body, cx);
                 // Unsaved text is not what the file holds. An untitled tab with text has it to
                 // lose, even if the session was cut off before recording that it changed.
                 tab.dirty |= tab.path.is_none() && !text.is_empty();
@@ -370,7 +375,7 @@ impl MemorWindow {
                 let body = self.ready_body(id, path.as_deref(), &decoded.text, cursor, window, cx);
                 let tab = &mut self.tabs[index];
                 tab.take_format(&decoded, self.save_serial);
-                tab.body = body;
+                tab.set_body(body, cx);
                 if decoded.lossy {
                     let encoding = tab.encoding;
                     self.show_lossy_notice(path.as_deref().unwrap_or(Path::new("")), encoding, cx);

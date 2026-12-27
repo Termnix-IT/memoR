@@ -1,12 +1,17 @@
-//! How the body text is shown: its zoom and whether long lines wrap. Both apply to every
-//! tab; the session keeps the zoom and config.toml the wrapping.
+//! How the body text is shown. Its zoom and whether long lines wrap apply to every tab; the
+//! session keeps the zoom and config.toml the wrapping. What the bar over the text sets, the edit
+//! lock and the full width, belongs to one tab and stays with it in the session.
 
 use gpui::{
     AnyElement, DispatchPhase, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase, canvas, px,
 };
 
+use super::action_bar::{ActionBar, BarButton};
 use super::*;
+use crate::assets::icon::{EDIT_LOCK, EDIT_UNLOCK, FULL_WIDTH};
 use crate::theme::zoom;
+
+const EDIT_LOCKED: &str = "編集ロック中です。Alt+Lで解除できます。";
 
 impl MemorWindow {
     pub(super) fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
@@ -69,6 +74,101 @@ impl MemorWindow {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn toggle_edit_lock(
+        &mut self,
+        _: &ToggleEditLock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Text the IME is still converting was typed before the lock, so it goes in.
+        self.finish_composing(self.active, window, cx);
+        let Some(tab) = self.active_view_tab() else {
+            return;
+        };
+        let locked = !tab.view.locked;
+        tab.view.locked = locked;
+        if let Some(editor) = tab.editor() {
+            editor.update(cx, |editor, cx| editor.set_locked(locked, cx));
+        }
+        self.drop_edit_locked_notice();
+        self.schedule_session_save(cx);
+        cx.notify();
+    }
+
+    /// Typing that goes nowhere looks like a fault unless something says why.
+    pub(super) fn tell_edit_locked(&mut self, cx: &mut Context<Self>) {
+        self.show_notice(Notice::info(EDIT_LOCKED), cx);
+    }
+
+    /// Once the text is unlocked or another tab is open, the notice would speak of a text that
+    /// can be changed.
+    pub(super) fn drop_edit_locked_notice(&mut self) {
+        if (self.notice.as_ref()).is_some_and(|notice| notice.text() == EDIT_LOCKED) {
+            self.notice = None;
+        }
+    }
+
+    pub(super) fn toggle_full_width(
+        &mut self,
+        _: &ToggleFullWidth,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_view_tab() {
+            tab.view.full_width = !tab.view.full_width;
+            self.schedule_session_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// The open tab, if it has a text to show. Its keys do nothing where its buttons are not
+    /// there to show what they did.
+    fn active_view_tab(&mut self) -> Option<&mut Tab> {
+        (self.tabs.get_mut(self.active)).filter(|tab| !matches!(tab.body, Body::Unreadable))
+    }
+
+    /// The bar over the top right corner of the open tab's text.
+    pub(super) fn action_bar(&self, cx: &mut Context<Self>) -> Option<ActionBar> {
+        let tab = self.tabs.get(self.active)?;
+        if matches!(tab.body, Body::Unreadable) {
+            return None;
+        }
+        let TabView { locked, full_width } = tab.view;
+        let (width, lock) = (cx.entity(), cx.entity());
+        Some(ActionBar::new(vec![
+            BarButton {
+                id: "action-full-width",
+                icon: FULL_WIDTH,
+                tooltip: if full_width {
+                    "読みやすい幅に戻す（Alt+W）"
+                } else {
+                    "ウィンドウの幅いっぱいに表示する（Alt+W）"
+                },
+                on: full_width,
+                on_click: Rc::new(move |window, cx| {
+                    width.update(cx, |this, cx| {
+                        this.toggle_full_width(&ToggleFullWidth, window, cx)
+                    });
+                }),
+            },
+            BarButton {
+                id: "action-edit-lock",
+                icon: if locked { EDIT_LOCK } else { EDIT_UNLOCK },
+                tooltip: if locked {
+                    "編集ロックを解除する（Alt+L）"
+                } else {
+                    "編集をロックする（Alt+L）"
+                },
+                on: locked,
+                on_click: Rc::new(move |window, cx| {
+                    lock.update(cx, |this, cx| {
+                        this.toggle_edit_lock(&ToggleEditLock, window, cx)
+                    });
+                }),
+            },
+        ]))
     }
 
     /// Ctrl+wheel zooms: a notch of a mouse wheel is a step, and so is every

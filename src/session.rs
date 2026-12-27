@@ -51,6 +51,22 @@ fn shown() -> bool {
     true
 }
 
+/// How a tab shows its text, as chosen in the bar over the text. Each tab has its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TabView {
+    /// The user cannot change the text.
+    pub locked: bool,
+    /// The text goes across the window instead of keeping to the width that reads well.
+    pub full_width: bool,
+}
+
+impl TabView {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(from = "StoredTabRecord")]
 pub struct TabRecord {
@@ -74,6 +90,9 @@ pub struct TabRecord {
     /// run can still tell whether another program changed the file in between.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<FileStamp>,
+    /// Left out while nothing in it was changed, and in a session written before v0.5.
+    #[serde(skip_serializing_if = "TabView::is_default")]
+    pub view: TabView,
 }
 
 /// A [`TabRecord`] as read from `session.json`, where version 1 has `bom` in place of
@@ -96,6 +115,8 @@ struct StoredTabRecord {
     cursor: usize,
     #[serde(default)]
     disk: Option<FileStamp>,
+    #[serde(default)]
+    view: TabView,
 }
 
 impl From<StoredTabRecord> for TabRecord {
@@ -116,6 +137,7 @@ impl From<StoredTabRecord> for TabRecord {
             line_ending: stored.line_ending,
             cursor: stored.cursor,
             disk: stored.disk,
+            view: stored.view,
         }
     }
 }
@@ -362,6 +384,7 @@ mod tests {
             line_ending: LineEnding::Crlf,
             cursor: 3,
             disk: None,
+            view: TabView::default(),
         }
     }
 
@@ -421,6 +444,10 @@ mod tests {
             len: 42,
             hash: u64::MAX,
         });
+        tabs[1].view = TabView {
+            locked: true,
+            full_width: true,
+        };
         store
             .save(snapshot(
                 1,

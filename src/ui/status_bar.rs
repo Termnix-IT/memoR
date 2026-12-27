@@ -9,8 +9,8 @@ use gpui::{
     prelude::FluentBuilder,
 };
 
-use super::icon;
 use super::tooltip::Tooltip;
+use super::{icon, title_bar};
 use crate::assets::icon::{CHECK, NOTICE_ERROR};
 use crate::theme::{color, size, text};
 
@@ -51,7 +51,6 @@ impl Notice {
         self.error
     }
 
-    #[cfg(test)]
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -77,7 +76,7 @@ pub struct StatusButton {
     pub id: &'static str,
     pub text: SharedString,
     pub tooltip: &'static str,
-    /// Waits to be seen to, so it stands out from the counts, in the color of a link.
+    /// Has to be noticed, so it stands out from the counts, in the color of a link.
     pub calls: bool,
     /// What the button opened is showing, so the button keeps its highlight.
     pub pressed: bool,
@@ -118,8 +117,8 @@ impl RenderOnce for StatusBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let error = matches!(self.notice, Some(Notice { error: true, .. }));
         let done = matches!(self.notice, Some(Notice { done: true, .. }));
-        // The texts before the first button, such as the counts, give way when the window is
-        // narrow: they wrap onto a second line that the bar cuts off, last one first, so the
+        // The texts before the first button, such as the counts, give way when there is little
+        // room: they wrap onto a second line that the bar cuts off, last one first, so the
         // buttons after them stay where they can be clicked. An empty first item holds the
         // first line, so even the first text wraps away whole rather than show cut off.
         let mut counts = self.items;
@@ -128,6 +127,9 @@ impl RenderOnce for StatusBar {
             .position(|item| matches!(item, StatusItem::Button(_)))
             .unwrap_or(counts.len());
         let rest = counts.split_off(first_button);
+        // A notice is there for seconds and has to be read, so the counts give way to it first.
+        let mut counts_row = div();
+        counts_row.style().flex_shrink = Some(1000.);
         div()
             .flex_none()
             .h(size::STATUS_BAR_HEIGHT)
@@ -144,7 +146,7 @@ impl RenderOnce for StatusBar {
             // a failure also takes a warm tone and a mark, so it does not rely on color alone.
             .child(
                 div()
-                    .flex_1()
+                    .flex_auto()
                     .min_w_0()
                     .flex()
                     .items_center()
@@ -173,7 +175,7 @@ impl RenderOnce for StatusBar {
                     })),
             )
             .child(
-                div()
+                counts_row
                     .min_w_0()
                     .h(size::STATUS_BAR_HEIGHT)
                     .flex()
@@ -232,6 +234,8 @@ fn status_button(button: StatusButton) -> impl IntoElement {
         .when(!button.pressed, |this| {
             this.tooltip(Tooltip::above_status_bar(button.tooltip))
         })
+        // Typing goes on in the text, or in the search box, after a press here.
+        .on_any_mouse_down(title_bar::keep_focus)
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(button.text)
         .child(

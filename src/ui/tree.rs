@@ -702,7 +702,7 @@ impl MemorWindow {
         }
         .line_height_in_pixels(window.rem_size());
         let y = size::TAB_BAR_HEIGHT
-            + size::EDITOR_PADDING_TOP
+            + size::ACTION_BAR_HEIGHT
             + line * lines as f32
             + size::MENU_OFFSET;
         self.open_tree_menu(

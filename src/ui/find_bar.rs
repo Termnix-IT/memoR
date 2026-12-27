@@ -334,18 +334,29 @@ impl MemorWindow {
     /// After a match is selected, checks once the frame is drawn that the match is not under
     /// the bar, and scrolls the text down if it is.
     pub(super) fn reveal_selected_match(&mut self, window: &Window) {
+        let top = self.find_bar_top();
         let editor = self.active_editor();
         let Some(bar) = self.find.as_mut().filter(|bar| bar.open && bar.reveal) else {
             return;
         };
         bar.reveal = false;
-        let covered = covered_height(bar.replace_open);
+        let covered = covered_height(top, bar.replace_open);
         if let Some(editor) = editor.map(|editor| editor.downgrade()) {
             window.on_next_frame(move |_, cx| {
                 editor
                     .update(cx, |editor, cx| editor.reveal_caret_below(covered, cx))
                     .ok();
             });
+        }
+    }
+
+    /// Between the top of the editor and the bar. In Notepad mode the row of the action bar is
+    /// empty but for its buttons, and makes gap enough.
+    fn find_bar_top(&self) -> Pixels {
+        if self.vault_root.is_some() {
+            size::FIND_BAR_MARGIN
+        } else {
+            Pixels::ZERO
         }
     }
 
@@ -363,6 +374,8 @@ impl MemorWindow {
             .unwrap_or_default();
         let count = count_label(bar.query(cx).is_empty(), status);
         let has_matches = status.total > 0;
+        let locked = (self.tabs.get(self.active)).is_some_and(|tab| tab.view.locked);
+        let can_replace = has_matches && !locked;
         let query_focused = bar.query.read(cx).is_focused(window, cx);
         let replacement_focused = bar.replacement.read(cx).is_focused(window, cx);
 
@@ -478,14 +491,14 @@ impl MemorWindow {
                         .child(text_button(
                             "find-replace-one",
                             "置換",
-                            has_matches,
+                            can_replace,
                             cx.listener(|this, _, window, cx| this.replace_one(window, cx)),
                         )),
                 )
                 .child(text_button(
                     "find-replace-all",
                     "すべて置換",
-                    has_matches,
+                    can_replace,
                     cx.listener(|this, _, window, cx| this.replace_all(window, cx)),
                 ))
         });
@@ -495,7 +508,7 @@ impl MemorWindow {
         Some(
             div()
                 .absolute()
-                .top(size::FIND_BAR_MARGIN)
+                .top(self.find_bar_top())
                 .left(size::FIND_BAR_MARGIN)
                 .right(size::FIND_BAR_MARGIN)
                 .flex()
@@ -523,11 +536,11 @@ impl MemorWindow {
     }
 }
 
-/// How far down the editor the bar reaches: one row of controls, or two with the replace row.
-fn covered_height(replace_open: bool) -> Pixels {
+/// How far down the editor a bar that starts at `top` reaches: one row of controls, or two with
+/// the replace row.
+fn covered_height(top: Pixels, replace_open: bool) -> Pixels {
     let rows = if replace_open { 2. } else { 1. };
-    size::FIND_BAR_MARGIN
-        + size::BORDER * 2.
+    top + size::BORDER * 2.
         + size::FIND_BAR_PADDING * 2.
         + size::FIND_FIELD_HEIGHT * rows
         + size::FIND_BAR_GAP * (rows - 1.)
@@ -644,8 +657,8 @@ mod tests {
 
     #[test]
     fn covered_height_grows_with_the_replace_row() {
-        assert_eq!(covered_height(false), px(52.));
-        assert_eq!(covered_height(true), px(82.));
+        assert_eq!(covered_height(px(12.), false), px(52.));
+        assert_eq!(covered_height(px(12.), true), px(82.));
     }
 
     /// The first row holds five buttons beside the search field. In the narrowest editor,

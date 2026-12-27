@@ -3,6 +3,7 @@
 //! `vault_search`, `settings`, `update`, `go_to_line`, `display`, `encoding_menu`, `tree_edit` and
 //! `tree_menu`.
 
+mod action_bar;
 mod disk;
 mod display;
 pub mod editor;
@@ -47,7 +48,7 @@ use gpui::{
 use crate::config::{Change, Config};
 use crate::document::{Decoded, Encoding, FileStamp, LineEnding, OpenError};
 use crate::instance::Inbox;
-use crate::session::SessionStore;
+use crate::session::{SessionStore, TabView};
 use crate::theme::{Theme, color, size as dims, text};
 use crate::workspace;
 use crate::{Boot, SessionAccess, Vault};
@@ -104,6 +105,8 @@ actions!(
         ZoomOut,
         ResetZoom,
         ToggleSoftWrap,
+        ToggleFullWidth,
+        ToggleEditLock,
         OpenSettings
     ]
 );
@@ -164,6 +167,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl--", ZoomOut, context),
         KeyBinding::new("ctrl-0", ResetZoom, context),
         KeyBinding::new("alt-z", ToggleSoftWrap, context),
+        KeyBinding::new("alt-w", ToggleFullWidth, context),
+        KeyBinding::new("alt-l", ToggleEditLock, context),
         KeyBinding::new("ctrl-,", OpenSettings, context),
     ]);
     let digits = [
@@ -274,6 +279,7 @@ struct Tab {
     /// What another program did to the file, once the user has been told; cleared when the
     /// tab reads or writes the file. Stops the same news being told at every return.
     external: Option<External>,
+    view: TabView,
 }
 
 /// What another program did to a tab's file.
@@ -345,6 +351,15 @@ impl Tab {
             disk: None,
             disk_since: 0,
             external: None,
+            view: TabView::default(),
+        }
+    }
+
+    /// Shows `body`, a text that was just read, under the tab's edit lock.
+    fn set_body(&mut self, body: Body, cx: &mut App) {
+        self.body = body;
+        if let Some(editor) = self.editor() {
+            editor.update(cx, |editor, cx| editor.set_locked(self.view.locked, cx));
         }
     }
 
@@ -442,6 +457,17 @@ impl TextColumn {
             gutter,
             left: Some((left(closed) + (left(open) - left(closed)) * openness).round()),
         }
+    }
+
+    /// How much is left right of the text in a row `area` wide.
+    fn space_right(self, area: Pixels) -> Pixels {
+        let margin = Self::margin(self.gutter);
+        let width = self
+            .width
+            .min(area - margin - dims::EDITOR_MIN_PADDING_X)
+            .max(Pixels::ZERO);
+        let left = self.left.unwrap_or(((area - width) / 2.).max(margin));
+        area - left - width
     }
 
     /// Puts `column` in its place in `area`, a row.
@@ -1072,7 +1098,12 @@ impl Render for MemorWindow {
             .map_or(Pixels::ZERO, |editor| {
                 editor::gutter_width(editor.read(cx).stats().lines, &theme, window)
             });
-        let width = theme.column_width();
+        let width = if active.is_some_and(|tab| tab.view.full_width) {
+            // It gives way to the margins.
+            viewport.width
+        } else {
+            theme.column_width()
+        };
         let column = match docked_width.filter(|_| docked_slide.is_some()) {
             Some(sidebar) => TextColumn::sliding(width, gutter, viewport.width, sidebar, openness),
             None => TextColumn::centered(width, gutter),
@@ -1100,6 +1131,22 @@ impl Render for MemorWindow {
                 };
                 status.push(SharedString::from(chars).into());
                 status.push(SharedString::from(format!("{} 行", group_digits(stats.lines))).into());
+                if tab.view.locked {
+                    let this = cx.entity();
+                    status.push(StatusItem::Button(StatusButton {
+                        id: "status-edit-lock",
+                        text: "編集ロック中".into(),
+                        tooltip: "編集ロックを解除する（Alt+L）",
+                        calls: true,
+                        pressed: false,
+                        bounds: Rc::default(),
+                        on_click: Rc::new(move |window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.toggle_edit_lock(&ToggleEditLock, window, cx)
+                            });
+                        }),
+                    }));
+                }
                 // The zoom shows only when it is not 100%, as a way back from a stray Ctrl+wheel.
                 if theme.zoom != crate::theme::zoom::DEFAULT {
                     let this = cx.entity();
@@ -1153,7 +1200,13 @@ impl Render for MemorWindow {
         let editor_area = match active.map(|tab| &tab.body) {
             Some(Body::Ready { editor, .. }) => {
                 let editor = editor.clone();
-                editor.update(cx, |editor, _| editor.set_column(column));
+                // In Notepad mode the action bar's row is the space above the text.
+                let above = if self.vault_root.is_some() {
+                    dims::EDITOR_PADDING_TOP
+                } else {
+                    Pixels::ZERO
+                };
+                editor.update(cx, |editor, cx| editor.set_place(column, above, cx));
                 div().size_full().child(editor)
             }
             Some(Body::Unreadable) => div()
@@ -1371,6 +1424,7 @@ impl Render for MemorWindow {
                     },
                 )
             });
+        let action_bar = self.action_bar(cx);
         // Vault mode shows where the active file sits, or its full path when it is outside
         // the Vault. An untitled tab has no path, so the row stays empty rather than jumping.
         let breadcrumb = self.vault_root.as_ref().map(|root| {
@@ -1381,7 +1435,21 @@ impl Render for MemorWindow {
             Breadcrumb::new(
                 segments.into_iter().map(SharedString::from).collect(),
                 column,
+                action_bar.as_ref().map_or(Pixels::ZERO, |bar| {
+                    let sidebar = docked_width.unwrap_or_default() * openness;
+                    let space = column.space_right(viewport.width - sidebar);
+                    (bar.room() - space).max(Pixels::ZERO)
+                }),
             )
+        });
+        // The action bar has a row of its own in Notepad mode too: the text scrolls up to it,
+        // not under its buttons.
+        let headroom = breadcrumb.is_none().then(|| {
+            div()
+                .flex_none()
+                .h(dims::ACTION_BAR_HEIGHT)
+                .bg(color::surface_bg())
+                .on_any_mouse_down(title_bar::keep_focus)
         });
 
         let root = editor::on_search_shortcuts(div(), {
@@ -1414,6 +1482,8 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))
             .on_action(cx.listener(Self::toggle_soft_wrap))
+            .on_action(cx.listener(Self::toggle_full_width))
+            .on_action(cx.listener(Self::toggle_edit_lock))
             .on_action(cx.listener(Self::open_settings))
             // Files dropped anywhere on the window open in tabs, in the order given.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -1447,14 +1517,24 @@ impl Render for MemorWindow {
                             .child(CaptionButtons)
                             .child(tab_bar),
                     )
-                    .children(breadcrumb)
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
                             .relative()
-                            .child(editor_area)
-                            .children(find_bar),
+                            .flex()
+                            .flex_col()
+                            .children(breadcrumb)
+                            .children(headroom)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    .child(editor_area)
+                                    .children(find_bar),
+                            )
+                            .children(action_bar),
                     )
                     .child(StatusBar::new(notice, status)),
             )
@@ -1505,6 +1585,19 @@ mod tests {
                 assert_eq!(left(1.), resting(viewport - sidebar));
             }
         }
+    }
+
+    /// What the breadcrumb leaves to the action bar goes by where the text ends.
+    #[test]
+    fn the_space_right_of_the_text_is_what_the_layout_leaves() {
+        let space =
+            |width, gutter, area| TextColumn::centered(px(width), px(gutter)).space_right(px(area));
+        assert_eq!(space(760., 0., 960.), px(100.));
+        assert_eq!(space(760., 0., 700.), px(32.));
+        // Across the window.
+        assert_eq!(space(960., 0., 960.), px(32.));
+        // The line numbers take more than their half.
+        assert_eq!(space(760., 44., 860.), px(44.));
     }
 
     #[test]

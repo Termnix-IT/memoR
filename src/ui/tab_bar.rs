@@ -861,11 +861,17 @@ pub struct Breadcrumb {
     segments: Vec<SharedString>,
     /// The text's, which it lines up with.
     column: TextColumn,
+    /// How much of the column's right end the action bar lies over.
+    covered: Pixels,
 }
 
 impl Breadcrumb {
-    pub fn new(segments: Vec<SharedString>, column: TextColumn) -> Self {
-        Self { segments, column }
+    pub fn new(segments: Vec<SharedString>, column: TextColumn, covered: Pixels) -> Self {
+        Self {
+            segments,
+            column,
+            covered,
+        }
     }
 }
 
@@ -893,6 +899,7 @@ impl RenderOnce for Breadcrumb {
                 self.column.place(
                     area,
                     div()
+                        .pr(self.covered)
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_start()

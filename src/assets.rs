@@ -11,12 +11,15 @@ pub mod icon {
     pub const CHECK: &str = "icons/check.svg";
     pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
     pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
+    pub const EDIT_LOCK: &str = "icons/edit-lock.svg";
+    pub const EDIT_UNLOCK: &str = "icons/edit-unlock.svg";
     pub const FILE_ADD: &str = "icons/file-add.svg";
     pub const FILE_MARKDOWN: &str = "icons/file-markdown.svg";
     pub const FILE_TEXT: &str = "icons/file-text.svg";
     pub const FOLDER: &str = "icons/folder.svg";
     pub const FOLDER_ADD: &str = "icons/folder-add.svg";
     pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
+    pub const FULL_WIDTH: &str = "icons/full-width.svg";
     pub const NOTICE_ERROR: &str = "icons/notice-error.svg";
     pub const SEARCH: &str = "icons/search.svg";
     pub const SETTINGS: &str = "icons/settings.svg";
@@ -38,12 +41,15 @@ const FILES: &[(&str, &[u8])] = files![
     "icons/check.svg",
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
+    "icons/edit-lock.svg",
+    "icons/edit-unlock.svg",
     "icons/file-add.svg",
     "icons/file-markdown.svg",
     "icons/file-text.svg",
     "icons/folder.svg",
     "icons/folder-add.svg",
     "icons/folder-open.svg",
+    "icons/full-width.svg",
     "icons/notice-error.svg",
     "icons/search.svg",
     "icons/settings.svg",
@@ -89,10 +95,13 @@ mod tests {
             icon::CHECK,
             icon::CHEVRON_DOWN,
             icon::CHEVRON_RIGHT,
+            icon::EDIT_LOCK,
+            icon::EDIT_UNLOCK,
             icon::FILE_MARKDOWN,
             icon::FILE_TEXT,
             icon::FOLDER,
             icon::FOLDER_OPEN,
+            icon::FULL_WIDTH,
             icon::SEARCH,
             icon::SETTINGS,
             icon::SIDEBAR_TOGGLE,

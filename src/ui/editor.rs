@@ -7,23 +7,24 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Edges, Entity,
+    AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Div, Edges, Entity,
     EntityInputHandler as _, EventEmitter, Focusable as _, Font, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Point,
-    Render, Rgba, ScrollHandle, ShapedLine, SharedString, Styled as _, Subscription, TextAlign,
-    TextRun, UnderlineStyle, UniformListScrollHandle, Window, canvas, div, fill, point,
-    prelude::FluentBuilder as _, px, relative, transparent_black,
+    InputHandler, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement as _,
+    Pixels, Point, Render, Rgba, ScrollHandle, ShapedLine, SharedString, Styled as _, Subscription,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, UniformListScrollHandle, WeakEntity,
+    Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, relative, transparent_black,
 };
 use gpui_base::input::{
-    Enter, Escape, IndentInline, Input, InputEditorStyle, InputEvent, InputState, MoveDown, MoveUp,
-    OutdentInline, Position, Redo, Replace, Rope, RopeExt as _, Search, TextDecoration, Textarea,
-    TextareaState,
+    Backspace, Cut, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextWordEnd,
+    DeleteToPreviousWordStart, Enter, Escape, Indent, IndentInline, Input, InputEditorStyle,
+    InputEvent, InputState, MoveDown, MoveUp, Outdent, OutdentInline, Paste, Position, Redo,
+    Replace, Rope, RopeExt as _, Search, TextDecoration, Textarea, TextareaState, Undo,
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 
 use super::{TextColumn, platform};
 use crate::markdown::{self, MarkKind};
-use crate::theme::{Theme, color, size, text};
+use crate::theme::{Theme, color, text};
 
 /// The key context gpui-base gives its text fields. gpui-base keeps the name private, so it is
 /// repeated here; a gpui-base upgrade that renames it would leave Ctrl+Shift+Z unbound.
@@ -79,6 +80,8 @@ pub enum EditorEvent {
     /// Escape was pressed in the text. The editor handles it too; the window closes its
     /// search bar.
     Escaped,
+    /// The user tried to change the text while it is locked.
+    Refused,
 }
 
 /// Where a search stands in one editor.
@@ -116,6 +119,8 @@ pub struct Editor {
     /// put back after the first frame, does not take the caret from a line just gone to.
     restore_cursor: Rc<Cell<bool>>,
     column: TextColumn,
+    /// The user cannot change the text (see [`refuse_edits`]).
+    locked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -140,13 +145,6 @@ impl Editor {
         let input = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx).soft_wrap(soft_wrap);
             state.set_editor_style(editor_style());
-            // Paddings sit outside the scrolled text, so only the top gets breathing room.
-            state.set_editor_paddings(Edges {
-                top: size::EDITOR_PADDING_TOP,
-                bottom: px(0.),
-                left: px(0.),
-                right: px(0.),
-            });
             if !text.is_empty() {
                 state.set_value(text, window, cx);
             }
@@ -205,6 +203,7 @@ impl Editor {
             saved,
             restore_cursor,
             column: TextColumn::centered(Pixels::MAX, px(0.)),
+            locked: false,
             _subscriptions: vec![subscription],
         };
         editor.refresh_stats(cx);
@@ -217,9 +216,25 @@ impl Editor {
         self.input.read(cx).text().to_string()
     }
 
-    /// Where the text goes, which the window says each time it draws.
-    pub fn set_column(&mut self, column: TextColumn) {
+    /// Where the text goes, and the space above its first line, which scrolls with it. The
+    /// window says both each time it draws.
+    pub fn set_place(&mut self, column: TextColumn, above: Pixels, cx: &mut Context<Self>) {
         self.column = column;
+        self.input.update(cx, |state, _| {
+            state.set_editor_paddings(Edges {
+                top: above,
+                bottom: px(0.),
+                left: px(0.),
+                right: px(0.),
+            });
+        });
+    }
+
+    /// Keeps the user from changing the text, or lets them again. The text can still be read,
+    /// selected, copied and searched. Call [`Self::finish_composing`] before locking.
+    pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
+        self.locked = locked;
+        cx.notify();
     }
 
     /// The text as it is now, to hand to [`Self::set_saved`] once it is in the file.
@@ -466,6 +481,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.locked {
+            cx.emit(EditorEvent::Refused);
+            return false;
+        }
         let replaced = self.input.update(cx, |state, cx| {
             let selection = state.selected_range();
             let ranges = state.search_session().matcher.matched_ranges();
@@ -491,6 +510,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
+        if self.locked {
+            cx.emit(EditorEvent::Refused);
+            return 0;
+        }
         let count = self.input.update(cx, |state, cx| {
             state.replace_all_search_matches(replacement, window, cx)
         });
@@ -624,7 +647,7 @@ impl Editor {
     /// has to be at the end of its line: a break in the middle only splits the text. A code
     /// block holds no lists, and with several carets each gets a plain line break.
     fn continue_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.markdown || self.is_composing(cx) {
+        if self.locked || !self.markdown || self.is_composing(cx) {
             return false;
         }
         self.input.update(cx, |state, cx| {
@@ -826,7 +849,7 @@ fn editor_style() -> InputEditorStyle {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
+        let theme = Theme::global(cx).clone();
         let input = self.input.clone();
         div()
             .size_full()
@@ -837,6 +860,7 @@ impl Render for Editor {
                     cx.stop_propagation();
                 }
             }))
+            .when(self.locked, |area| refuse_edits(area, cx))
             // The margins look like part of the page, so a click there returns to the text.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 let focus = input.read(cx).focus_handle(cx);
@@ -857,12 +881,147 @@ impl Render for Editor {
                     .relative()
                     .h_full()
                     .child(Textarea::new(&self.input))
+                    .when(self.locked, |text| {
+                        text.child(locked_input(&self.input, cx))
+                    })
                     // After the text, whose places in this frame it goes by.
                     .when(self.column.gutter > px(0.), |text| {
-                        text.child(line_numbers(&self.input, self.column.gutter, theme))
+                        text.child(line_numbers(&self.input, self.column.gutter, &theme))
                     });
                 self.column.place(area, text)
             })
+    }
+}
+
+/// Catches every key that changes the text before gpui-base does; [`locked_input`] stops what is
+/// typed. gpui-base has a read-only mode of its own, but turning that on throws away what can be
+/// undone, and a lock pressed by mistake would cost the user that.
+fn refuse_edits(area: Div, cx: &mut Context<Editor>) -> Div {
+    macro_rules! refuse {
+        ($area:expr, $($action:ty),+ $(,)?) => {
+            $area$(.capture_action(cx.listener(|_, _: &$action, _, cx| {
+                cx.stop_propagation();
+                cx.emit(EditorEvent::Refused);
+            })))+
+        };
+    }
+    refuse!(
+        area,
+        Backspace,
+        Cut,
+        Delete,
+        DeleteToBeginningOfLine,
+        DeleteToEndOfLine,
+        DeleteToNextWordEnd,
+        DeleteToPreviousWordStart,
+        Enter,
+        Indent,
+        IndentInline,
+        Outdent,
+        OutdentInline,
+        Paste,
+        Redo,
+        Undo,
+    )
+}
+
+/// Takes what is typed in place of the text while it is locked. Put it after the text: of the
+/// handlers for the focused field, GPUI uses the one that was added last.
+fn locked_input(input: &Entity<TextareaState>, cx: &Context<Editor>) -> impl IntoElement {
+    let (input, editor) = (input.clone(), cx.weak_entity());
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            let focus = input.read(cx).focus_handle(cx);
+            window.handle_input(&focus, LockedInput(editor), cx);
+        },
+    )
+    .absolute()
+}
+
+struct LockedInput(WeakEntity<Editor>);
+
+impl LockedInput {
+    fn refuse(&self, text: &str, cx: &mut App) {
+        if !text.is_empty() {
+            self.0
+                .update(cx, |_, cx| cx.emit(EditorEvent::Refused))
+                .ok();
+        }
+    }
+}
+
+impl InputHandler for LockedInput {
+    /// Has GPUI turn the IME off, so that keys arrive as they are and no conversion begins that
+    /// could go nowhere.
+    fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        self.refuse(text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        self.refuse(text, cx);
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+
+    // The rest tells an IME about the text, and there is none to tell.
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<UTF16Selection> {
+        None
+    }
+
+    fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+        None
+    }
+
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<String> {
+        None
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<usize> {
+        None
     }
 }
 

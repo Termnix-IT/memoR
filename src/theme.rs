@@ -481,7 +481,14 @@ pub mod size {
     pub const BUTTON_HEIGHT: Pixels = px(28.);
     pub const BUTTON_PADDING_X: Pixels = px(14.);
     pub const BUTTON_RADIUS: Pixels = px(4.);
-    pub const BREADCRUMB_HEIGHT: Pixels = px(28.);
+    /// The row under the tab bar with the breadcrumb and, at its right end, the action bar. In
+    /// Notepad mode, without the breadcrumb, it is also the space above the text.
+    pub const ACTION_BAR_HEIGHT: Pixels = px(32.);
+    pub const BREADCRUMB_HEIGHT: Pixels = ACTION_BAR_HEIGHT;
+    /// Between the action bar and the window's right edge.
+    pub const ACTION_BAR_INSET: Pixels = px(12.);
+    pub const ACTION_BAR_GAP: Pixels = px(4.);
+    pub const ACTION_BUTTON: Pixels = px(24.);
     pub const TREE_ROW_HEIGHT: Pixels = px(28.);
     /// The rounded shape behind a row of the tree, under the mouse or of the open file, stops
     /// this far inside the row. The outline of the row the keys act on follows it. The whole

@@ -182,7 +182,7 @@ impl MemorWindow {
         tab.dirty = false;
         tab.version += 1;
         tab.generation += 1;
-        tab.body = body;
+        tab.set_body(body, cx);
         if decoded.lossy {
             let path = path.unwrap_or_default();
             self.show_lossy_notice(&path, decoded.encoding, cx);

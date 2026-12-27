@@ -247,8 +247,8 @@ impl RenderOnce for Sidebar {
                             div()
                                 .size_full()
                                 .px(size::SIDEBAR_MESSAGE_PADDING_X)
-                                // Line up with the first line of the editor.
-                                .pt(size::EDITOR_PADDING_TOP)
+                                // Line up with the first line of the editor in Notepad mode.
+                                .pt(size::ACTION_BAR_HEIGHT)
                                 .flex()
                                 .flex_wrap()
                                 .content_start()

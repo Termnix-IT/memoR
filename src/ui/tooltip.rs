@@ -35,10 +35,24 @@ impl Tooltip {
     pub(super) fn below_tab_bar(
         text: impl Into<SharedString>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        Self::below_top(size::TAB_BAR_HEIGHT, text)
+    }
+
+    /// The same for the action bar, whose other buttons it would cover.
+    pub(super) fn below_action_bar(
+        text: impl Into<SharedString>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        Self::below_top(size::TAB_BAR_HEIGHT + size::ACTION_BAR_HEIGHT, text)
+    }
+
+    /// Clear of the bars that reach this far down from the top of the window.
+    fn below_top(
+        bars: Pixels,
+        text: impl Into<SharedString>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
         let text = text.into();
         move |window, cx| {
-            let drop = (size::TAB_BAR_HEIGHT + size::MENU_OFFSET - window.mouse_position().y)
-                .max(Pixels::ZERO);
+            let drop = (bars + size::MENU_OFFSET - window.mouse_position().y).max(Pixels::ZERO);
             cx.new(|_| Tooltip {
                 text: text.clone(),
                 lift: Pixels::ZERO,

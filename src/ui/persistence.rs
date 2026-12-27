@@ -44,6 +44,7 @@ impl MemorWindow {
                     line_ending: tab.line_ending,
                     cursor,
                     disk: tab.disk,
+                    view: tab.view,
                 }
             })
             .collect();
