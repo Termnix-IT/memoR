@@ -316,6 +316,30 @@ pub mod color {
     pub fn link() -> Rgba {
         accent()
     }
+    /// The preview: a link under the mouse.
+    pub fn link_hover() -> Rgba {
+        rgb(0x9CC4D8)
+    }
+    /// The preview: words set in bold, which the weight alone hardly tells in kana.
+    pub fn strong() -> Rgba {
+        heading()
+    }
+    /// The preview: a quote, a step behind the text it stands in.
+    pub fn quote() -> Rgba {
+        rgb(0xB9B5AD)
+    }
+    /// The preview: a code block, sunk into the page rather than raised from it.
+    pub fn code_block_bg() -> Rgba {
+        rgb(0x1A1918)
+    }
+    /// The preview: behind inline code and the head of a table.
+    pub fn code_bg() -> Rgba {
+        rgb(0x2F2D29)
+    }
+    /// The preview: rules, the bar of a quote and the frames of code blocks and tables.
+    pub fn preview_rule() -> Rgba {
+        rgb(0x413E39)
+    }
 
     /// Icons in the tree: folders apart from notes at a glance, both behind their names.
     pub fn chrome_folder_icon() -> Rgba {
@@ -489,6 +513,12 @@ pub mod size {
     pub const ACTION_BAR_INSET: Pixels = px(12.);
     pub const ACTION_BAR_GAP: Pixels = px(4.);
     pub const ACTION_BUTTON: Pixels = px(24.);
+    /// The rounded corners of the preview's code and tables.
+    pub const PREVIEW_RADIUS: Pixels = px(4.);
+    /// Between the preview's text and the right edge of its column, where the scrollbar is.
+    pub const PREVIEW_SCROLLBAR_SPACE: Pixels = px(14.);
+    /// An address shown over a link is cut at this width.
+    pub const TOOLTIP_MAX_WIDTH: Pixels = px(480.);
     pub const TREE_ROW_HEIGHT: Pixels = px(28.);
     /// The rounded shape behind a row of the tree, under the mouse or of the open file, stops
     /// this far inside the row. The outline of the row the keys act on follows it. The whole
@@ -624,6 +654,12 @@ pub mod text {
     /// Markdown heading text in the editor; same size as the body, only heavier and a
     /// shade brighter.
     pub const HEADING_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+    /// The preview's headings, H1 to H6, as multiples of the body size. Close together, so a note
+    /// keeps its calm and still shows its order.
+    pub const PREVIEW_HEADINGS: [f32; 6] = [1.6, 1.32, 1.14, 1., 1., 1.];
+    /// The gap between the preview's paragraphs, and the size of its code, likewise.
+    pub const PREVIEW_PARAGRAPH_GAP: f32 = 0.85;
+    pub const PREVIEW_CODE: f32 = 0.92;
 }
 
 /// The fonts with the caption buttons' glyphs, best first: the one Windows 11 draws its own
@@ -632,6 +668,10 @@ pub const CAPTION_FONT_FAMILIES: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 
 
 /// Preferred body fonts, best first.
 pub const DEFAULT_FONT_FAMILIES: [&str; 3] = ["BIZ UDPGothic", "Noto Sans JP", "Yu Gothic UI"];
+
+/// The preview's code, whose columns only line up in letters of one width. Part of Windows; kana
+/// and kanji, which it lacks, come from the body font.
+const CODE_FONT_FAMILY: &str = "Consolas";
 
 /// Values that depend on the machine (installed fonts) or on `config.toml`.
 #[derive(Clone, Debug)]
@@ -654,6 +694,16 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
+    pub fn code_font(&self) -> Font {
+        let mut families = vec![self.font.family.to_string()];
+        if let Some(fallbacks) = &self.font.fallbacks {
+            families.extend(fallbacks.fallback_list().iter().cloned());
+        }
+        let mut code = font(CODE_FONT_FAMILY);
+        code.fallbacks = Some(FontFallbacks::from_fonts(families));
+        code
+    }
+
     pub fn global(cx: &App) -> &Self {
         cx.global::<Self>()
     }

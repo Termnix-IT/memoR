@@ -161,6 +161,7 @@ impl MemorWindow {
         let Some((_, spot)) = self.pending_spot.take() else {
             return;
         };
+        self.leave_preview(window, cx);
         editor.update(cx, |editor, cx| {
             editor.select_in_line(spot.line, spot.columns, window, cx);
         });

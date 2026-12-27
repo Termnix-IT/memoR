@@ -1,18 +1,21 @@
-//! Centered editor column, the Ctrl+P search field, and list scrollbars. This is the only
+//! Centered editor column, the Ctrl+P search field, rendered Markdown, and list scrollbars. This is the only
 //! module that calls gpui-base APIs, so a gpui-base upgrade only has to be absorbed here
 //! (see DESIGN.md §5).
 
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Div, Edges, Entity,
-    EntityInputHandler as _, EventEmitter, Focusable as _, Font, FontWeight, HighlightStyle, Hsla,
-    InputHandler, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement as _,
-    Pixels, Point, Render, Rgba, ScrollHandle, ShapedLine, SharedString, Styled as _, Subscription,
+    EntityInputHandler as _, EventEmitter, FocusHandle, Focusable as _, Font, FontWeight,
+    HighlightStyle, Hsla, ImageCacheError, ImageSource, InputHandler, InteractiveElement,
+    IntoElement, KeyBinding, ListState, MouseButton, ParentElement as _, Pixels, Point, Render,
+    Rgba, ScrollHandle, ShapedLine, SharedString, StyleRefinement, Styled as _, Subscription,
     TextAlign, TextRun, UTF16Selection, UnderlineStyle, UniformListScrollHandle, WeakEntity,
-    Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, relative, transparent_black,
+    Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, relative, rems,
+    transparent_black,
 };
 use gpui_base::input::{
     Backspace, Cut, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextWordEnd,
@@ -20,11 +23,18 @@ use gpui_base::input::{
     InputEvent, InputState, MoveDown, MoveUp, Outdent, OutdentInline, Paste, Position, Redo,
     Replace, Rope, RopeExt as _, Search, TextDecoration, Textarea, TextareaState, Undo,
 };
-use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
+use gpui_base::text::{
+    TextView, TextViewState, TextViewStyle,
+    editor_host::{BlockNode, parse_markdown},
+};
+use gpui_base::{
+    Scrollbar, ScrollbarMode, ScrollbarStyles, TextSelectionLayer, Theme as BaseTheme,
+};
 
+use super::tooltip::Tooltip;
 use super::{TextColumn, platform};
 use crate::markdown::{self, MarkKind};
-use crate::theme::{Theme, color, text};
+use crate::theme::{Theme, color, size, text};
 
 /// The key context gpui-base gives its text fields. gpui-base keeps the name private, so it is
 /// repeated here; a gpui-base upgrade that renames it would leave Ctrl+Shift+Z unbound.
@@ -119,6 +129,8 @@ pub struct Editor {
     /// put back after the first frame, does not take the caret from a line just gone to.
     restore_cursor: Rc<Cell<bool>>,
     column: TextColumn,
+    /// The space above the first line.
+    above: Pixels,
     /// The user cannot change the text (see [`refuse_edits`]).
     locked: bool,
     _subscriptions: Vec<Subscription>,
@@ -203,6 +215,7 @@ impl Editor {
             saved,
             restore_cursor,
             column: TextColumn::centered(Pixels::MAX, px(0.)),
+            above: px(0.),
             locked: false,
             _subscriptions: vec![subscription],
         };
@@ -220,6 +233,7 @@ impl Editor {
     /// window says both each time it draws.
     pub fn set_place(&mut self, column: TextColumn, above: Pixels, cx: &mut Context<Self>) {
         self.column = column;
+        self.above = above;
         self.input.update(cx, |state, _| {
             state.set_editor_paddings(Edges {
                 top: above,
@@ -337,6 +351,59 @@ impl Editor {
     pub fn set_soft_wrap(&mut self, soft_wrap: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.input
             .update(cx, |state, cx| state.set_soft_wrap(soft_wrap, window, cx));
+    }
+
+    /// The line at the top of the view, counted from 0.
+    pub fn top_line(&self, cx: &App) -> usize {
+        let state = self.input.read(cx);
+        let Some(line_height) = state.line_height() else {
+            return 0;
+        };
+        let rows = (-state.scroll_offset().y - self.above) / line_height;
+        // A line scrolled out by less than half still counts as the first.
+        let row = (rows + 0.5).max(0.) as usize;
+        state.display_map().display_row_to_buffer_line(row)
+    }
+
+    /// The text has been on screen, so it has a place it was scrolled to.
+    pub fn was_shown(&self, cx: &App) -> bool {
+        self.input.read(cx).line_height().is_some()
+    }
+
+    /// Scrolls `line`, counted from 0, to the top of the view. The caret stays where it is.
+    pub fn scroll_line_to_top(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_line_on_top(line, cx);
+        // Laid out anew, the lines may wrap at other places than when they were last shown. A
+        // text never shown has no lines to go by before that, which takes a frame or two.
+        self.put_line_on_top_later(line, 3, window, cx);
+    }
+
+    fn put_line_on_top(&self, line: usize, cx: &mut Context<Self>) -> bool {
+        let above = self.above;
+        self.input.update(cx, |state, cx| {
+            let Some(line_height) = state.line_height() else {
+                return false;
+            };
+            let row = state.display_map().buffer_line_to_display_row(line);
+            let top = above * (row.min(1) as f32) + line_height * row as f32;
+            state.set_scroll_y_f64(-f64::from(f32::from(top)), cx);
+            true
+        })
+    }
+
+    fn put_line_on_top_later(
+        &self,
+        line: usize,
+        tries: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.on_next_frame(window, move |this, window, cx| {
+            if !this.put_line_on_top(line, cx) && tries > 1 {
+                cx.notify();
+                this.put_line_on_top_later(line, tries - 1, window, cx);
+            }
+        });
     }
 
     /// Moves the caret to the start of `line`, counted from 1 and kept within the text, and
@@ -1116,6 +1183,158 @@ fn line_numbers(input: &Entity<TextareaState>, width: Pixels, theme: &Theme) -> 
     .bottom_0()
     .left(-width)
     .w(width)
+}
+
+/// Rendered Markdown that can be scrolled, selected and copied. [`super::preview`] says what it
+/// shows and where it stands.
+pub struct MarkdownView {
+    state: Entity<TextViewState>,
+}
+
+impl MarkdownView {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            state: cx.new(|cx| TextViewState::markdown("", cx)),
+        }
+    }
+
+    pub fn set_source(&self, source: &str, cx: &mut App) {
+        self.state.update(cx, |state, cx| {
+            // gpui-base would add what comes after the text it was last given to that, without
+            // telling when it is done, which [`Self::is_parsing`] has to know.
+            state.set_text("", cx);
+            state.set_text(source, cx);
+        });
+    }
+
+    /// The last source is not in the view yet.
+    pub fn is_parsing(&self, cx: &App) -> bool {
+        self.state.read(cx).is_parsing()
+    }
+
+    /// The blocks as they are laid out, one item each, to scroll them by.
+    pub fn blocks(&self, cx: &App) -> ListState {
+        self.state.read(cx).list_state().clone()
+    }
+
+    pub fn redraw(&self, cx: &mut App) {
+        self.state.update(cx, |_, cx| cx.notify());
+    }
+
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).focus_handle().clone()
+    }
+
+    /// Fills its parent. A press on a link goes to `on_link` and nowhere else. No image is ever
+    /// loaded: reading a note must not tell a server so. Its description takes its place.
+    pub fn element(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        on_link: impl Fn(&SharedString, &mut Window, &mut App) + Send + Sync + 'static,
+    ) -> impl IntoElement {
+        TextView::new(&self.state)
+            .scrollable(true)
+            .pr(size::PREVIEW_SCROLLBAR_SPACE)
+            .style(markdown_style(theme, window))
+            .image_source(|_| {
+                ImageSource::from(|_: &mut Window, _: &mut App| {
+                    Some(Err(ImageCacheError::Asset("not loaded".into())))
+                })
+            })
+            .on_link_click(move |address, click, window, cx| {
+                if !click.is_right_click() {
+                    on_link(address, window, cx);
+                }
+            })
+            .link_tooltip(|address, _, cx| Tooltip::address(address.clone(), cx))
+    }
+}
+
+/// What [`MarkdownView`] makes of a source.
+#[derive(Default)]
+pub struct MarkdownBlocks {
+    /// Where each block starts in the source, where that is known.
+    pub starts: Vec<Option<usize>>,
+    /// The text of every paragraph, those in lists and quotes included, in order.
+    pub paragraphs: Vec<Range<usize>>,
+}
+
+pub fn markdown_blocks(source: &str) -> MarkdownBlocks {
+    fn collect(block: &BlockNode, paragraphs: &mut Vec<Range<usize>>) {
+        match block {
+            // One made from HTML has no span.
+            BlockNode::Paragraph(_) => {
+                paragraphs.extend(block.span().map(|span| span.start..span.end));
+            }
+            BlockNode::Blockquote { children, .. }
+            | BlockNode::List { children, .. }
+            | BlockNode::ListItem { children, .. } => {
+                children.iter().for_each(|child| collect(child, paragraphs));
+            }
+            _ => {}
+        }
+    }
+    let blocks = parse_markdown(source, Arc::default()).unwrap_or_default();
+    let mut paragraphs = Vec::new();
+    blocks
+        .iter()
+        .for_each(|block| collect(block, &mut paragraphs));
+    paragraphs.sort_by_key(|range| range.start);
+    MarkdownBlocks {
+        starts: (blocks.iter())
+            .map(|block| block.span().map(|span| span.start))
+            .collect(),
+        paragraphs,
+    }
+}
+
+/// Lets rendered text in the window be selected and copied. The window's first child.
+pub fn text_selection_layer() -> impl IntoElement {
+    TextSelectionLayer
+}
+
+fn markdown_style(theme: &Theme, window: &Window) -> TextViewStyle {
+    let body = theme.text_size();
+    let mut code_block = StyleRefinement::default()
+        .font(theme.code_font())
+        .text_size(body * text::PREVIEW_CODE)
+        .rounded(size::PREVIEW_RADIUS);
+    code_block.text.color = Some(color::text().into());
+    let table = StyleRefinement::default()
+        .bg(color::surface_bg())
+        .rounded(size::PREVIEW_RADIUS);
+    TextViewStyle::default()
+        .with_dark(true)
+        .with_foreground(color::text().into())
+        .with_muted_foreground(color::text_secondary().into())
+        .with_link(color::link().into())
+        .with_link_hover(color::link_hover().into())
+        .with_selection(color::selection().into())
+        .with_code_background(color::code_bg().into())
+        .with_border(color::preview_rule().into())
+        .with_paragraph_gap(rems(body * text::PREVIEW_PARAGRAPH_GAP / window.rem_size()))
+        .with_strong(HighlightStyle {
+            color: Some(color::strong().into()),
+            ..HighlightStyle::default()
+        })
+        .with_heading(move |level| {
+            let index = usize::from(level.clamp(1, 6)) - 1;
+            StyleRefinement::default()
+                .text_size(body * text::PREVIEW_HEADINGS[index])
+                .font_weight(text::HEADING_WEIGHT)
+                .text_color(color::heading())
+        })
+        .with_inline_code(HighlightStyle {
+            color: Some(color::code().into()),
+            background_color: Some(color::code_bg().into()),
+            ..HighlightStyle::default()
+        })
+        .with_inline_code_style(StyleRefinement::default().font(theme.code_font()))
+        .with_list_style(StyleRefinement::default().text_color(color::markdown_marker()))
+        .with_blockquote_style(StyleRefinement::default().text_color(color::quote()))
+        .with_code_block(code_block.bg(color::code_block_bg()))
+        .with_table(table)
 }
 
 pub enum SearchFieldEvent {

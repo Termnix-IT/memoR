@@ -29,6 +29,19 @@ impl Tooltip {
         }
     }
 
+    /// Where a link leads, in full unless it is very long. Empty if that is not known.
+    pub(super) fn address(mut address: SharedString, cx: &mut App) -> AnyView {
+        if address.is_empty() {
+            address = "リンク先は、編集に戻ると確認できます".into();
+        }
+        cx.new(|_| Tooltip {
+            text: address,
+            lift: Pixels::ZERO,
+            drop: Pixels::ZERO,
+        })
+        .into()
+    }
+
     /// [`Self::text`] for a button in the tab bar or the sidebar's header. GPUI puts a tooltip
     /// just below the pointer, where it would cover the lower half of the bar and the tab
     /// names there; this one starts below the bar.
@@ -110,6 +123,8 @@ impl Render for Tooltip {
             .rounded(size::BUTTON_RADIUS)
             .px(size::TOOLTIP_PADDING_X)
             .py(size::TOOLTIP_PADDING_Y)
+            .max_w(size::TOOLTIP_MAX_WIDTH)
+            .truncate()
             .child(self.text.clone());
         div().pt(self.drop).pb(self.lift).child(label)
     }

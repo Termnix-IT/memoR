@@ -4,10 +4,10 @@ use super::files::{SaveAnswer, ask_to_save};
 use super::*;
 use crate::TabBody as BootBody;
 use crate::document::{self, Decoded};
-use crate::markdown;
 use crate::session::SessionFile;
 use editor::EditorEvent;
 use files::path_key;
+use preview::PreviewEvent;
 
 /// How often a tab waiting to close looks whether its file has been written.
 const WRITING_POLL: Duration = Duration::from_millis(30);
@@ -62,9 +62,16 @@ impl MemorWindow {
                 EditorEvent::Refused => this.tell_edit_locked(cx),
             },
         );
+        let preview = cx.new(|cx| Preview::new(editor.clone(), cx));
+        let on_preview = cx.subscribe(&preview, |this, _, event, cx| match event {
+            PreviewEvent::Typed => this.tell_previewing(cx),
+            PreviewEvent::LinkRefused => this.tell_link_refused(cx),
+            PreviewEvent::LinkUnknown => this.tell_link_unknown(cx),
+        });
         Body::Ready {
             editor,
-            _subscription: subscription,
+            preview,
+            _subscriptions: [subscription, on_preview],
         }
     }
 
@@ -261,7 +268,7 @@ impl MemorWindow {
             return;
         }
         self.active = index;
-        self.drop_edit_locked_notice();
+        self.drop_view_notice();
         self.pick_serial += 1;
         self.tab_scroll.scroll_to_item(index);
         self.start_loading(index, window, cx);
@@ -277,7 +284,12 @@ impl MemorWindow {
         if window.has_active_prompt() {
             return;
         }
-        match self.tabs.get(self.active).and_then(Tab::editor).cloned() {
+        let tab = self.tabs.get(self.active);
+        if let Some(preview) = tab.and_then(Tab::previewed).cloned() {
+            preview.update(cx, |preview, cx| preview.focus(window, cx));
+            return;
+        }
+        match tab.and_then(Tab::editor).cloned() {
             Some(editor) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
             // Keep key bindings working while the tab loads.
             None => self.focus_handle.focus(window, cx),

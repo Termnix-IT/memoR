@@ -175,7 +175,8 @@ impl MemorWindow {
             .unwrap_or(0);
         let had_focus = tab
             .editor()
-            .is_some_and(|editor| editor.read(cx).is_focused(window, cx));
+            .is_some_and(|editor| editor.read(cx).is_focused(window, cx))
+            || (tab.previewed()).is_some_and(|preview| preview.read(cx).is_focused(window, cx));
         let body = self.ready_body(&id, path.as_deref(), &decoded.text, cursor, window, cx);
         let tab = &mut self.tabs[index];
         tab.take_format(&decoded, self.save_serial);

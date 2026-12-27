@@ -21,6 +21,7 @@ pub mod icon {
     pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
     pub const FULL_WIDTH: &str = "icons/full-width.svg";
     pub const NOTICE_ERROR: &str = "icons/notice-error.svg";
+    pub const PREVIEW: &str = "icons/preview.svg";
     pub const SEARCH: &str = "icons/search.svg";
     pub const SETTINGS: &str = "icons/settings.svg";
     pub const SIDEBAR_TOGGLE: &str = "icons/sidebar-toggle.svg";
@@ -51,6 +52,7 @@ const FILES: &[(&str, &[u8])] = files![
     "icons/folder-open.svg",
     "icons/full-width.svg",
     "icons/notice-error.svg",
+    "icons/preview.svg",
     "icons/search.svg",
     "icons/settings.svg",
     "icons/sidebar-toggle.svg",
@@ -102,6 +104,7 @@ mod tests {
             icon::FOLDER,
             icon::FOLDER_OPEN,
             icon::FULL_WIDTH,
+            icon::PREVIEW,
             icon::SEARCH,
             icon::SETTINGS,
             icon::SIDEBAR_TOGGLE,

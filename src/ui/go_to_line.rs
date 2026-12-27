@@ -19,6 +19,8 @@ impl MemorWindow {
             self.close_go_to_line(window, cx);
             return;
         }
+        let place = self.leave_preview(window, cx);
+        self.scroll_text_to(place, window, cx);
         let Some(editor) = self.tabs.get(self.active).and_then(|tab| tab.editor()) else {
             return;
         };

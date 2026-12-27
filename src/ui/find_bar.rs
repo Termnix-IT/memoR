@@ -91,6 +91,8 @@ impl MemorWindow {
     /// Shows the bar, with the replace row for Ctrl+H. Text selected on one line becomes the
     /// query; otherwise the last query is selected, so typing replaces it.
     fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The matches are marked in the text itself.
+        let place = self.leave_preview(window, cx);
         if self.find.is_none() {
             self.find = Some(self.new_find_bar(window, cx));
         }
@@ -121,6 +123,11 @@ impl MemorWindow {
             query.update(cx, |field, cx| field.focus(window, cx));
         }
         self.search_in_active(true, cx);
+        let found = (self.active_editor())
+            .is_some_and(|editor| editor.read(cx).search_status(cx).total > 0);
+        if !found {
+            self.scroll_text_to(place, window, cx);
+        }
     }
 
     fn new_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FindBar {
@@ -221,6 +228,7 @@ impl MemorWindow {
             return;
         }
         let (open, case_sensitive) = (bar.open, bar.case_sensitive);
+        let place = self.leave_preview(window, cx);
         if open {
             self.search_in_active(false, cx);
         }
@@ -240,6 +248,9 @@ impl MemorWindow {
         });
         if let Some(bar) = self.find.as_mut().filter(|_| open) {
             bar.reveal |= found;
+        }
+        if !found {
+            self.scroll_text_to(place, window, cx);
         }
         // With the bar open, its count already says so.
         if !found && !open {
@@ -360,7 +371,7 @@ impl MemorWindow {
         }
     }
 
-    /// The bar, while it is open. It floats over the top right corner of the editor and
+    /// The bar, while it is open and the text it searches is shown. It floats over the top right corner of the editor and
     /// narrows with the window.
     pub(super) fn find_bar_element(
         &self,
@@ -368,6 +379,7 @@ impl MemorWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let bar = self.find.as_ref().filter(|bar| bar.open)?;
+        (self.tabs.get(self.active)).filter(|tab| tab.mode().shows_text())?;
         let status = self
             .active_editor()
             .map(|editor| editor.read(cx).search_status(cx))

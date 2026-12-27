@@ -1,6 +1,7 @@
 //! Markdown headings and marks, found without a full parser so the editor can tint them as the
 //! user types. Does not depend on GPUI.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -110,6 +111,182 @@ pub fn in_code_block(before: &str) -> bool {
         fences.hides(FenceLine::of(line.trim_end_matches(['\n', '\r'])));
     }
     fences.open.is_some()
+}
+
+/// `text` with the properties at its top (`---`) as a code block. They are no part of Markdown
+/// and would come out as a rule and a heading. No line is added or taken away.
+pub fn fence_properties(text: &str) -> Cow<'_, str> {
+    let Some(end) = properties_end(text) else {
+        return Cow::Borrowed(text);
+    };
+    let mut lines = text.splitn(end + 2, '\n');
+    let inside: Vec<&str> = lines.by_ref().take(end + 1).collect();
+    // Longer than any run of tildes in there, so that none of them closes the block.
+    let run = (inside.iter())
+        .flat_map(|line| line.split(|c| c != '~').map(str::len))
+        .max()
+        .unwrap_or(0);
+    let fence = "~".repeat(run.max(2) + 1);
+    let mut out = format!("{fence}yaml\n");
+    for line in &inside[1..end] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str(&fence);
+    if let Some(rest) = lines.next() {
+        out.push('\n');
+        out.push_str(rest);
+    }
+    Cow::Owned(out)
+}
+
+/// The row of the line that closes the properties at the top of `text`, if it has any.
+fn properties_end(text: &str) -> Option<usize> {
+    let mut lines = text.split('\n').map(str::trim_end).enumerate();
+    lines.next().filter(|(_, first)| *first == "---")?;
+    let mut named = false;
+    for (row, line) in lines {
+        if matches!(line, "---" | "...") {
+            return named.then_some(row);
+        }
+        // Two rules with words between them are no properties.
+        if !named && !line.is_empty() && !line.starts_with('#') {
+            if !line.contains(": ") && !line.ends_with(':') {
+                return None;
+            }
+            named = true;
+        }
+    }
+    None
+}
+
+/// `source` with the line breaks inside `paragraphs`, byte ranges of it in order, made to stay.
+/// Markdown joins such lines, which runs the short lines of a note together. Everything else, a
+/// code block above all, keeps its text, and no line is added or taken away.
+pub fn keep_line_breaks(source: &str, paragraphs: &[Range<usize>]) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len() + source.len() / 16);
+    let mut copied = 0;
+    for paragraph in paragraphs {
+        let mut at = paragraph.start.max(copied);
+        let end = paragraph.end.min(bytes.len());
+        while at < end {
+            match bytes[at] {
+                // What is escaped opens no code. A break after a backslash stays by itself.
+                b'\\' => at += 2,
+                b'`' => at = code_end(&bytes[..end], at),
+                b'\n' => {
+                    let line = source[copied..at].trim_end_matches([' ', '\t']);
+                    let blank = &source[copied + line.len()..at];
+                    // A tab among the spaces would undo the break.
+                    if blank.len() < 2 || blank.contains('\t') {
+                        out.push_str(line);
+                        out.push_str("  ");
+                        copied = at;
+                    }
+                    at += 1;
+                }
+                _ => at += 1,
+            }
+        }
+    }
+    out.push_str(&source[copied..]);
+    out
+}
+
+/// Where the inline code opened by the backticks at `at` ends, or just the backticks if nothing
+/// closes them.
+fn code_end(bytes: &[u8], at: usize) -> usize {
+    let run = |from: usize| (bytes[from..].iter()).take_while(|&&b| b == b'`').count();
+    let open = run(at);
+    let mut next = at + open;
+    while let Some(skip) = bytes[next..].iter().position(|&b| b == b'`') {
+        let close = run(next + skip);
+        next += skip + close;
+        if close == open {
+            return next;
+        }
+    }
+    at + open
+}
+
+/// Whether a link in the preview may open: web pages and mail. An address in a note can name
+/// anything, a program on this PC included, and opening it would start it.
+pub fn opens_outside(address: &str) -> bool {
+    let Some((scheme, rest)) = address.split_once(':') else {
+        return false;
+    };
+    let web = ["http", "https"]
+        .iter()
+        .any(|web| scheme.eq_ignore_ascii_case(web));
+    (web && rest.len() > 2 && rest.starts_with("//"))
+        || (scheme.eq_ignore_ascii_case("mailto") && !rest.is_empty())
+}
+
+/// Which lines the blocks of the preview come from, to find the place in it that shows a line of
+/// the text and the other way round.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockLines {
+    /// The line each block starts at, counted from 0 and never falling.
+    starts: Vec<usize>,
+    lines: usize,
+}
+
+impl BlockLines {
+    /// `offsets` is where each block of `source` starts in it, where that is known.
+    pub fn new(source: &str, offsets: impl IntoIterator<Item = Option<usize>>) -> Self {
+        let breaks: Vec<usize> = (source.bytes().enumerate())
+            .filter_map(|(at, byte)| (byte == b'\n').then_some(at))
+            .collect();
+        let lines = breaks.len() + 1;
+        let mut last = 0;
+        let mut known = 0;
+        let mut starts: Vec<usize> = (offsets.into_iter().enumerate())
+            .map(|(block, offset)| {
+                let line = offset.map(|at| breaks.partition_point(|&end| end < at));
+                if let Some(line) = line.filter(|&line| line >= last) {
+                    last = line;
+                    known = block + 1;
+                }
+                last
+            })
+            .collect();
+        // Footnotes come last, wherever they were written: no line leads to them.
+        starts[known..].fill(lines);
+        Self { starts, lines }
+    }
+
+    pub fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// The block that shows `line`, and how far down it, from 0 to 1.
+    pub fn block_at(&self, line: usize) -> (usize, f32) {
+        let after = self.starts.partition_point(|&start| start <= line);
+        let Some(block) = after.checked_sub(1) else {
+            return (0, 0.);
+        };
+        let (start, length) = self.extent(block);
+        (block, ((line - start) as f32 / length as f32).min(1.))
+    }
+
+    /// The line shown `fraction` of the way down `block`.
+    pub fn line_at(&self, block: usize, fraction: f32) -> usize {
+        if block >= self.starts.len() {
+            return self.lines.saturating_sub(1);
+        }
+        let (start, length) = self.extent(block);
+        // A fraction that came from a line, or was rounded to a pixel, falls just short of it.
+        let down = length as f32 * fraction.clamp(0., 1.) + 0.05;
+        (start + (down as usize).min(length - 1)).min(self.lines.saturating_sub(1))
+    }
+
+    /// The first line of `block`, and how many there are up to the next one.
+    fn extent(&self, block: usize) -> (usize, usize) {
+        let start = self.starts[block];
+        let end = self.starts.get(block + 1).copied().unwrap_or(self.lines);
+        (start, end.saturating_sub(start).max(1))
+    }
 }
 
 /// Close enough to [`Scanner`]'s rule to keep marks out of headings.
@@ -664,5 +841,95 @@ mod tests {
         for name in ["c.txt", "config.toml", "README", "e.md.txt"] {
             assert!(!is_markdown(Path::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn line_breaks_stay_only_in_paragraphs() {
+        // One paragraph, from the start.
+        let keep = |source, end| keep_line_breaks(source, std::slice::from_ref(&(0..end)));
+        let source = "a\nb\n\n    c\n    d\n";
+        assert_eq!(keep(source, 3), "a  \nb\n\n    c\n    d\n");
+        // Breaks that stay by themselves, and one that an escaped backslash does not keep.
+        for kept in ["a  \nb", "a   \nb", "a\\\nb"] {
+            assert_eq!(keep(kept, kept.len()), kept);
+        }
+        assert_eq!(keep("a\\\\\nb", 5), "a\\\\  \nb");
+        for blank in ["a\nb", "a \nb", "a\t\nb", "a \t  \nb"] {
+            assert_eq!(keep(blank, blank.len()), "a  \nb");
+        }
+        // Inline code over two lines, and backticks that nothing closes.
+        assert_eq!(keep("`a\nb`\nc", 7), "`a\nb`  \nc");
+        assert_eq!(keep("``a\nb`", 6), "``a  \nb`");
+    }
+
+    #[test]
+    fn properties_become_a_code_block() {
+        assert_eq!(
+            fence_properties("---\ntags: a\nb\n---\n本文\n続き"),
+            "~~~yaml\ntags: a\nb\n~~~\n本文\n続き"
+        );
+        assert_eq!(
+            fence_properties("---\n# 属性\n\nmy key: ~~~~\n..."),
+            "~~~~~yaml\n# 属性\n\nmy key: ~~~~\n~~~~~"
+        );
+        // Two rules, properties that never end, and none.
+        for text in [
+            "---\n本文\n---",
+            "---\nあとで: 買う\n",
+            "---",
+            "---\n",
+            "---\n---",
+            "",
+        ] {
+            assert_eq!(fence_properties(text), text);
+        }
+    }
+
+    #[test]
+    fn preview_opens_only_the_web_and_mail() {
+        for address in [
+            "https://example.com",
+            "HTTP://a.jp/x",
+            "mailto:a@example.com",
+        ] {
+            assert!(opens_outside(address), "{address}");
+        }
+        for address in [
+            "",
+            "memo.md",
+            "#見出し",
+            "file:///C:/Windows/notepad.exe",
+            r"C:\Windows\notepad.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "https:",
+            "https://",
+            "mailto:",
+        ] {
+            assert!(!opens_outside(address), "{address}");
+        }
+    }
+
+    #[test]
+    fn blocks_and_lines_find_each_other() {
+        // A heading, a blank line, a list of four lines, and footnotes, which come last.
+        let source = "# a\n\n- 1\n- 2\n- 3\n- 4\n\nend";
+        let blocks = BlockLines::new(source, [Some(0), Some(5), Some(22), Some(0), None]);
+        assert_eq!(blocks.len(), 5);
+        assert_eq!(blocks.block_at(7), (2, 0.));
+        assert_eq!(blocks.line_at(4, 0.5), 7);
+        assert_eq!(
+            BlockLines::new("a [^1]", [Some(0), None]).block_at(0),
+            (0, 0.)
+        );
+        assert_eq!(blocks.block_at(0), (0, 0.));
+        assert_eq!(blocks.block_at(1), (0, 0.5));
+        assert_eq!(blocks.block_at(2), (1, 0.));
+        assert_eq!(blocks.block_at(4), (1, 0.4));
+        assert_eq!(blocks.line_at(1, 0.4), 4);
+        assert_eq!(blocks.line_at(1, 1.), 6);
+        assert_eq!(blocks.line_at(0, 0.), 0);
+        assert_eq!(blocks.line_at(9, 0.), 7);
+        assert_eq!(BlockLines::default().block_at(3), (0, 0.));
     }
 }

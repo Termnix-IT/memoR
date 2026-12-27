@@ -447,7 +447,7 @@ impl MemorWindow {
                     // A later save of this tab owns its state.
                     let latest = tab.last_save == serial;
                     if latest {
-                        tab.path = Some(path.clone());
+                        tab.set_path(path.clone(), window, cx);
                     }
                     // A check must not take this save's bytes for another program's.
                     let own_file = tab.path.as_deref().map(path_key) == Some(path_key(&path));

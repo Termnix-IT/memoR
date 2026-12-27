@@ -1,6 +1,6 @@
 //! How the body text is shown. Its zoom and whether long lines wrap apply to every tab; the
 //! session keeps the zoom and config.toml the wrapping. What the bar over the text sets, the edit
-//! lock and the full width, belongs to one tab and stays with it in the session.
+//! lock, the full width and the preview, belongs to one tab and stays with it in the session.
 
 use gpui::{
     AnyElement, DispatchPhase, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase, canvas, px,
@@ -8,10 +8,11 @@ use gpui::{
 
 use super::action_bar::{ActionBar, BarButton};
 use super::*;
-use crate::assets::icon::{EDIT_LOCK, EDIT_UNLOCK, FULL_WIDTH};
+use crate::assets::icon::{EDIT_LOCK, EDIT_UNLOCK, FULL_WIDTH, PREVIEW};
 use crate::theme::zoom;
 
 const EDIT_LOCKED: &str = "編集ロック中です。Alt+Lで解除できます。";
+const PREVIEWING: &str = "プレビュー中です。Ctrl+Eで編集に戻れます。";
 
 impl MemorWindow {
     pub(super) fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
@@ -92,7 +93,7 @@ impl MemorWindow {
         if let Some(editor) = tab.editor() {
             editor.update(cx, |editor, cx| editor.set_locked(locked, cx));
         }
-        self.drop_edit_locked_notice();
+        self.drop_view_notice();
         self.schedule_session_save(cx);
         cx.notify();
     }
@@ -102,12 +103,116 @@ impl MemorWindow {
         self.show_notice(Notice::info(EDIT_LOCKED), cx);
     }
 
-    /// Once the text is unlocked or another tab is open, the notice would speak of a text that
-    /// can be changed.
-    pub(super) fn drop_edit_locked_notice(&mut self) {
-        if (self.notice.as_ref()).is_some_and(|notice| notice.text() == EDIT_LOCKED) {
+    /// The same for typing in the preview.
+    pub(super) fn tell_previewing(&mut self, cx: &mut Context<Self>) {
+        self.show_notice(Notice::info(PREVIEWING), cx);
+    }
+
+    pub(super) fn tell_link_refused(&mut self, cx: &mut Context<Self>) {
+        self.show_notice(
+            Notice::info("プレビューから開けるのは、Webページとメールのリンクだけです。"),
+            cx,
+        );
+    }
+
+    pub(super) fn tell_link_unknown(&mut self, cx: &mut Context<Self>) {
+        self.show_notice(
+            Notice::info("リンク先を別の行に書いたリンクは、プレビューからは開けません。"),
+            cx,
+        );
+    }
+
+    /// Once the text can be written in again or another tab is open, a notice that says why it
+    /// could not be would speak of the wrong text.
+    pub(super) fn drop_view_notice(&mut self) {
+        if (self.notice.as_ref())
+            .is_some_and(|notice| matches!(notice.text(), EDIT_LOCKED | PREVIEWING))
+        {
             self.notice = None;
         }
+    }
+
+    pub(super) fn toggle_preview(
+        &mut self,
+        _: &TogglePreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A box over the text has the keys.
+        if self.closing || self.title_bar_scrim(window).is_some() {
+            return;
+        }
+        let Some(tab) = self.active_view_tab() else {
+            return;
+        };
+        if !tab.can_preview() {
+            self.show_notice(
+                Notice::info(
+                    "プレビューできるのは、Markdown（.md）のファイルと無題のタブだけです。",
+                ),
+                cx,
+            );
+            return;
+        }
+        let mode = if tab.view.mode.shows_preview() {
+            ViewMode::Edit
+        } else {
+            ViewMode::Preview
+        };
+        let place = self.set_view_mode(mode, window, cx);
+        self.scroll_text_to(place, window, cx);
+    }
+
+    /// Shows the text itself, for what works on it: the search, or going to a line. Returns the
+    /// line that was at the top of the preview, for [`Self::scroll_text_to`]. What moves to a
+    /// place of its own leaves that out, as it would win.
+    pub(super) fn leave_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        (self.tabs.get(self.active)).filter(|tab| tab.mode().shows_preview())?;
+        self.set_view_mode(ViewMode::Edit, window, cx)
+    }
+
+    pub(super) fn scroll_text_to(
+        &mut self,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(line) = line
+            && let Some(editor) = self.tabs.get(self.active).and_then(|tab| tab.editor())
+        {
+            editor.update(cx, |editor, cx| editor.scroll_line_to_top(line, window, cx));
+        }
+    }
+
+    /// Changes how the open tab shows its text. The preview opens at the lines that were at the
+    /// top; for the text, returns the line to scroll to, unless it still is where it was left.
+    fn set_view_mode(
+        &mut self,
+        mode: ViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.finish_composing(self.active, window, cx);
+        let tab = self.active_view_tab()?;
+        let place = tab.place_in_text(cx);
+        tab.view.mode = mode;
+        if let Body::Ready {
+            editor, preview, ..
+        } = &tab.body
+            && mode.shows_preview()
+        {
+            let line = editor.read(cx).top_line(cx);
+            preview.update(cx, |preview, cx| preview.show_line(line, cx));
+        }
+        self.focus_active(window, cx);
+        self.drop_view_notice();
+        self.schedule_session_save(cx);
+        cx.notify();
+        place
     }
 
     pub(super) fn toggle_full_width(
@@ -135,9 +240,27 @@ impl MemorWindow {
         if matches!(tab.body, Body::Unreadable) {
             return None;
         }
-        let TabView { locked, full_width } = tab.view;
-        let (width, lock) = (cx.entity(), cx.entity());
-        Some(ActionBar::new(vec![
+        let TabView {
+            locked, full_width, ..
+        } = tab.view;
+        let previewing = tab.mode().shows_preview();
+        let (preview, width, lock) = (cx.entity(), cx.entity(), cx.entity());
+        let preview = tab.can_preview().then(|| BarButton {
+            id: "action-preview",
+            icon: PREVIEW,
+            tooltip: if previewing {
+                "編集に戻る（Ctrl+E）"
+            } else {
+                "Markdownをプレビューする（Ctrl+E）"
+            },
+            on: previewing,
+            on_click: Rc::new(move |window, cx| {
+                preview.update(cx, |this, cx| {
+                    this.toggle_preview(&TogglePreview, window, cx)
+                });
+            }),
+        });
+        let others = [
             BarButton {
                 id: "action-full-width",
                 icon: FULL_WIDTH,
@@ -168,7 +291,8 @@ impl MemorWindow {
                     });
                 }),
             },
-        ]))
+        ];
+        Some(ActionBar::new(preview.into_iter().chain(others).collect()))
     }
 
     /// Ctrl+wheel zooms: a notch of a mouse wheel is a step, and so is every

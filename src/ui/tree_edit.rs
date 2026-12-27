@@ -420,7 +420,7 @@ impl MemorWindow {
             Ok(()) => {
                 match &target {
                     EditTarget::Rename { path: old, .. } => {
-                        self.retarget_tabs(old, &path, cx);
+                        self.retarget_tabs(old, &path, window, cx);
                         self.read_moved_folders(&path, cx);
                         let change = if visible {
                             VaultChange::Moved(old, &path)
@@ -494,7 +494,13 @@ impl MemorWindow {
 
     /// Tabs showing a file at or inside `old`, renamed to `new`, take the new path, unsaved
     /// changes and all.
-    fn retarget_tabs(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+    fn retarget_tabs(
+        &mut self,
+        old: &Path,
+        new: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut moved = false;
         for tab in &mut self.tabs {
             let Some(path) = tab.path.as_deref() else {
@@ -509,7 +515,7 @@ impl MemorWindow {
             {
                 editor.update(cx, |editor, cx| editor.set_markdown(markdown, cx));
             }
-            tab.path = Some(renamed);
+            tab.set_path(renamed, window, cx);
             moved = true;
         }
         for closed in &mut self.closed_tabs {

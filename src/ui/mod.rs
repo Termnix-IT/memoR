@@ -14,6 +14,7 @@ mod go_to_line;
 mod handover;
 mod persistence;
 mod platform;
+mod preview;
 mod prompt;
 mod quick_open;
 mod settings;
@@ -48,7 +49,8 @@ use gpui::{
 use crate::config::{Change, Config};
 use crate::document::{Decoded, Encoding, FileStamp, LineEnding, OpenError};
 use crate::instance::Inbox;
-use crate::session::{SessionStore, TabView};
+use crate::markdown;
+use crate::session::{SessionStore, TabView, ViewMode};
 use crate::theme::{Theme, color, size as dims, text};
 use crate::workspace;
 use crate::{Boot, SessionAccess, Vault};
@@ -57,6 +59,7 @@ use encoding_menu::EncodingMenu;
 use files::file_label;
 use find_bar::FindBar;
 use go_to_line::LineBox;
+use preview::Preview;
 use quick_open::QuickOpen;
 use settings::Settings;
 use sidebar::{Sidebar, SidebarResize, Slide};
@@ -107,6 +110,7 @@ actions!(
         ToggleSoftWrap,
         ToggleFullWidth,
         ToggleEditLock,
+        TogglePreview,
         OpenSettings
     ]
 );
@@ -169,6 +173,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-z", ToggleSoftWrap, context),
         KeyBinding::new("alt-w", ToggleFullWidth, context),
         KeyBinding::new("alt-l", ToggleEditLock, context),
+        KeyBinding::new("ctrl-e", TogglePreview, context),
+        // gpui-base's fields have Ctrl+E for the end of the line, as End does already.
+        KeyBinding::new("ctrl-e", TogglePreview, Some("MemorWindow > Input")),
         KeyBinding::new("ctrl-,", OpenSettings, context),
     ]);
     let digits = [
@@ -300,7 +307,9 @@ enum AfterCheck {
 enum Body {
     Ready {
         editor: Entity<Editor>,
-        _subscription: Subscription,
+        /// The same text as Markdown, idle until it is shown.
+        preview: Entity<Preview>,
+        _subscriptions: [Subscription; 2],
     },
     /// Not read yet: restored from the session and never shown in this run.
     Unloaded {
@@ -355,11 +364,75 @@ impl Tab {
         }
     }
 
-    /// Shows `body`, a text that was just read, under the tab's edit lock.
+    /// Shows `body`, a text that was just read, under the tab's edit lock. A preview stays at
+    /// the line it was at.
     fn set_body(&mut self, body: Body, cx: &mut App) {
+        let line = self
+            .previewed()
+            .map(|preview| preview.read(cx).top_line(cx));
         self.body = body;
         if let Some(editor) = self.editor() {
             editor.update(cx, |editor, cx| editor.set_locked(self.view.locked, cx));
+        }
+        if let (Some(line), Some(preview)) = (line, self.previewed()) {
+            preview.update(cx, |preview, cx| preview.show_line(line, cx));
+        }
+    }
+
+    /// Whether the text can be shown as Markdown: that of a Markdown file, and of an untitled
+    /// tab, which may become one.
+    fn can_preview(&self) -> bool {
+        self.path.as_deref().is_none_or(markdown::is_markdown)
+    }
+
+    /// Gives the tab the file it now belongs to. One of a kind that has no preview goes back to
+    /// the text, at the same lines, and stays there should it become Markdown again.
+    fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut App) {
+        let place = self.place_in_text(cx);
+        let reading =
+            (self.previewed()).is_some_and(|preview| preview.read(cx).is_focused(window, cx));
+        self.path = Some(path);
+        self.view.mode = self.mode();
+        if self.previewed().is_none()
+            && let Some(editor) = self.editor()
+        {
+            editor.update(cx, |editor, cx| {
+                if let Some(line) = place {
+                    editor.scroll_line_to_top(line, window, cx);
+                }
+                if reading {
+                    editor.focus(window, cx);
+                }
+            });
+        }
+    }
+
+    /// The line the text has to be scrolled to when it takes the place of the preview, unless it
+    /// still is where it was left.
+    fn place_in_text(&self, cx: &App) -> Option<usize> {
+        let preview = self.previewed()?.read(cx);
+        if self.editor()?.read(cx).was_shown(cx) {
+            preview.scrolled_to(cx)
+        } else {
+            // Read again or restored while the preview was open.
+            Some(preview.top_line(cx))
+        }
+    }
+
+    /// What of the text is on screen.
+    fn mode(&self) -> ViewMode {
+        if self.can_preview() {
+            self.view.mode
+        } else {
+            ViewMode::Edit
+        }
+    }
+
+    /// The preview, while it is shown.
+    fn previewed(&self) -> Option<&Entity<Preview>> {
+        match &self.body {
+            Body::Ready { preview, .. } if self.mode().shows_preview() => Some(preview),
+            _ => None,
         }
     }
 
@@ -1095,6 +1168,7 @@ impl Render for MemorWindow {
         let gutter = active
             .and_then(Tab::editor)
             .filter(|_| self.config.editor.line_numbers)
+            .filter(|_| active.is_some_and(|tab| tab.mode().shows_text()))
             .map_or(Pixels::ZERO, |editor| {
                 editor::gutter_width(editor.read(cx).stats().lines, &theme, window)
             });
@@ -1115,17 +1189,26 @@ impl Render for MemorWindow {
             if let Some(editor) = tab.editor() {
                 let editor = editor.read(cx);
                 let stats = editor.stats();
-                let (line, column) = editor.caret_line_column(cx);
-                status.push(
-                    SharedString::from(format!(
-                        "行 {}、列 {}",
-                        group_digits(line),
-                        group_digits(column)
-                    ))
-                    .into(),
-                );
+                // The caret and what it selected are out of sight in the preview.
+                let has_caret = tab.mode().shows_text();
+                if has_caret {
+                    let (line, column) = editor.caret_line_column(cx);
+                    status.push(
+                        SharedString::from(format!(
+                            "行 {}、列 {}",
+                            group_digits(line),
+                            group_digits(column)
+                        ))
+                        .into(),
+                    );
+                }
                 let chars = group_digits(stats.chars);
-                let chars = match editor.selected_chars(cx) {
+                let selected = if has_caret {
+                    editor.selected_chars(cx)
+                } else {
+                    0
+                };
+                let chars = match selected {
                     0 => format!("{chars} 文字"),
                     selected => format!("{chars} 文字中 {} 文字を選択", group_digits(selected)),
                 };
@@ -1197,15 +1280,20 @@ impl Render for MemorWindow {
         }
         let notice = self.notice.clone().or_else(|| self.standing_notice.clone());
 
+        // In Notepad mode the action bar's row is the space above the text.
+        let above = if self.vault_root.is_some() {
+            dims::EDITOR_PADDING_TOP
+        } else {
+            Pixels::ZERO
+        };
+        let previewed = active.and_then(Tab::previewed).cloned();
         let editor_area = match active.map(|tab| &tab.body) {
+            Some(Body::Ready { .. }) if let Some(preview) = previewed => {
+                preview.update(cx, |preview, _| preview.set_place(column, above));
+                div().size_full().child(preview)
+            }
             Some(Body::Ready { editor, .. }) => {
                 let editor = editor.clone();
-                // In Notepad mode the action bar's row is the space above the text.
-                let above = if self.vault_root.is_some() {
-                    dims::EDITOR_PADDING_TOP
-                } else {
-                    Pixels::ZERO
-                };
                 editor.update(cx, |editor, cx| editor.set_place(column, above, cx));
                 div().size_full().child(editor)
             }
@@ -1484,6 +1572,7 @@ impl Render for MemorWindow {
             .on_action(cx.listener(Self::toggle_soft_wrap))
             .on_action(cx.listener(Self::toggle_full_width))
             .on_action(cx.listener(Self::toggle_edit_lock))
+            .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::open_settings))
             // Files dropped anywhere on the window open in tabs, in the order given.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -1497,6 +1586,7 @@ impl Render for MemorWindow {
             .text_color(color::text())
             .font(theme.font.clone())
             .text_size(text::UI)
+            .child(editor::text_selection_layer())
             .child(wheel_zoom)
             .children(docked_sidebar)
             .child(

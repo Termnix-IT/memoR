@@ -59,6 +59,40 @@ pub struct TabView {
     pub locked: bool,
     /// The text goes across the window instead of keeping to the width that reads well.
     pub full_width: bool,
+    pub mode: ViewMode,
+}
+
+/// What of a tab's text is on screen. Whatever asks goes by [`ViewMode::shows_text`] and
+/// [`ViewMode::shows_preview`], so that a mode with both side by side can be added here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    /// The text itself, to write in.
+    #[default]
+    Edit,
+    /// The Markdown as it reads.
+    Preview,
+}
+
+impl ViewMode {
+    pub fn shows_text(self) -> bool {
+        self == Self::Edit
+    }
+
+    pub fn shows_preview(self) -> bool {
+        self == Self::Preview
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ViewMode {
+    /// A mode of a later version comes back as the text, as failing would lose every tab.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Ok(match name.as_str() {
+            "preview" => Self::Preview,
+            _ => Self::Edit,
+        })
+    }
 }
 
 impl TabView {
@@ -447,6 +481,7 @@ mod tests {
         tabs[1].view = TabView {
             locked: true,
             full_width: true,
+            mode: ViewMode::Preview,
         };
         store
             .save(snapshot(
@@ -682,5 +717,16 @@ mod tests {
             vec![("../x", text("x"))],
         ));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_mode_of_a_later_version_comes_back_as_the_text() {
+        let view = |json| serde_json::from_str::<TabView>(json).unwrap();
+        assert_eq!(view("{}").mode, ViewMode::Edit);
+        assert_eq!(view(r#"{"mode":"preview"}"#).mode, ViewMode::Preview);
+        assert_eq!(
+            view(r#"{"mode":"split","locked":true}"#).mode,
+            ViewMode::Edit
+        );
     }
 }
