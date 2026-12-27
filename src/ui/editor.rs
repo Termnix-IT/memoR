@@ -981,7 +981,7 @@ pub enum SearchFieldEvent {
 /// here so that gpui-base's input APIs stay in this one module.
 pub struct SearchField {
     input: Entity<InputState>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<SearchFieldEvent> for SearchField {}
@@ -994,7 +994,7 @@ impl SearchField {
             state.set_editor_style(editor_style());
             state
         });
-        let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| match event {
+        let on_event = cx.subscribe(&input, |_, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.emit(SearchFieldEvent::Changed),
             InputEvent::PressEnter { shift, .. } => {
                 cx.emit(SearchFieldEvent::Submitted { shift: *shift })
@@ -1002,9 +1002,24 @@ impl SearchField {
             InputEvent::Blur => cx.emit(SearchFieldEvent::Blurred),
             InputEvent::Focus => {}
         });
+        // gpui-base types in what the IME was converting, which the IME would then type once
+        // more where the focus went, such as into the note. Heard from the window, because a
+        // click on a result closes the box, and `Blur` no longer reaches its field.
+        let focus = input.read(cx).focus_handle(cx);
+        let on_focus_out = window.on_focus_out(&focus, cx, |_, window, _| {
+            platform::cancel_ime_composition(window);
+        });
+        // A closed box may also be gone before the window tells of the focus. Only a field the
+        // IME is still converting in counts: the one of a file being renamed goes once the
+        // file is renamed, and the user may be typing in a note by then.
+        let on_release = cx.on_release_in(window, |this, window, cx| {
+            if this.input.read(cx).is_composing() {
+                platform::cancel_ime_composition(window);
+            }
+        });
         Self {
             input,
-            _subscription: subscription,
+            _subscriptions: [on_event, on_focus_out, on_release],
         }
     }
 
