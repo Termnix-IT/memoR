@@ -176,8 +176,16 @@ impl MemorWindow {
                         );
                         break answer.await == Ok(1);
                     }
-                    // Write again if anything changed while the session was being written.
-                    match this.update(cx, |this, _| this.session_changes == changes) {
+                    // Write again if anything changed while the session was being written. Text
+                    // the IME has begun to convert since is a change that nothing tells of.
+                    match this.update_in(cx, |this, window, cx| {
+                        let composing = (this.tabs.iter().filter_map(Tab::editor))
+                            .any(|editor| editor.read(cx).is_composing(cx));
+                        for index in 0..this.tabs.len() {
+                            this.finish_composing(index, window, cx);
+                        }
+                        !composing && this.session_changes == changes
+                    }) {
                         Ok(true) => break true,
                         Ok(false) => continue,
                         Err(_) => return,
