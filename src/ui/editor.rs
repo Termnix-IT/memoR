@@ -21,7 +21,7 @@ use gpui_base::input::{
 };
 use gpui_base::{Scrollbar, ScrollbarMode, ScrollbarStyles, Theme as BaseTheme};
 
-use super::TextColumn;
+use super::{TextColumn, platform};
 use crate::markdown::{self, MarkKind};
 use crate::theme::{Theme, color, size, text};
 
@@ -169,8 +169,11 @@ impl Editor {
                 // is somewhere that takes no text (the tree), GPUI tells the IME to finish,
                 // but its answer finds no editor to go to; the text would stay half typed in,
                 // with no `Changed` to mark the tab, and the next conversion would replace it.
+                // gpui-base has typed it in by itself by now, so there may be nothing left to
+                // finish here, but the IME still has to be told.
                 InputEvent::Blur => {
                     this.finish_composing(window, cx);
+                    platform::cancel_ime_composition(window);
                 }
                 _ => {}
             },
@@ -284,8 +287,9 @@ impl Editor {
         self.input.read(cx).is_composing()
     }
 
-    /// Types in the text the IME is still converting, as it stands. Returns whether there was
-    /// any; its `Changed` comes after the caller returns.
+    /// Types in the text the IME is still converting, as it stands, and has the IME drop it,
+    /// so that it is not typed in once more. Returns whether there was any; its `Changed`
+    /// comes after the caller returns.
     pub fn finish_composing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.is_composing(cx) {
             return false;
@@ -299,6 +303,7 @@ impl Editor {
                 state.set_search_query(query, case_insensitive, cx);
             }
         });
+        platform::cancel_ime_composition(window);
         true
     }
 

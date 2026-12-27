@@ -114,6 +114,44 @@ pub fn force_dark_frame(window: &Window) {
 #[cfg(not(windows))]
 pub fn force_dark_frame(_: &Window) {}
 
+/// Has the IME drop the text it is converting. For when memoR has typed that text in by itself:
+/// GPUI leaves the IME converting when the focus moves from one text field to another, and the
+/// IME would type the same text into the new one.
+///
+/// Call this while updating the app, as any caller holding a `Window` is. The IME answers
+/// before this returns, with an edit that empties what it was converting. GPUI drops edits
+/// that arrive during an update; later, that edit would delete the text selected in the field
+/// that has the focus by then.
+#[cfg(windows)]
+pub fn cancel_ime_composition(window: &Window) {
+    use windows::Win32::UI::Input::Ime::{
+        CPS_CANCEL, ImmGetContext, ImmNotifyIME, ImmReleaseContext, NI_COMPOSITIONSTR,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+
+    let Some(hwnd) = hwnd(window) else {
+        return;
+    };
+    // SAFETY: `hwnd` belongs to a live GPUI window of this thread, and the context is released
+    // right after its only use.
+    unsafe {
+        // The windows of a thread share one IME context, so the conversion may be going on in
+        // another one, such as a file dialog.
+        if GetFocus() != hwnd {
+            return;
+        }
+        let context = ImmGetContext(hwnd);
+        if context.is_invalid() {
+            return;
+        }
+        let _ = ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        let _ = ImmReleaseContext(hwnd, context);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn cancel_ime_composition(_: &Window) {}
+
 /// Opens the window menu (restore, move, size, minimize, maximize, close) at `position` in
 /// the window, as a right-click on the standard title bar does. Windows opens it by itself only
 /// over its own title bar, and GPUI's `show_window_menu` does nothing on Windows.

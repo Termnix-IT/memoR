@@ -27,10 +27,10 @@ async-channel = "2"
 
 [target.'cfg(windows)'.dependencies]
 # Already in the tree through gpui; used directly to keep the window frame dark, to open the
-# window menu over memoR's own title bar and find its top resize band, to hand files from
-# memoR started again to the running one and to let the installer see memoR running
-# (src/instance.rs), and to rename without replacing and move to the Recycle Bin from the
-# tree (src/file_ops.rs).
+# window menu over memoR's own title bar and find its top resize band, to stop the IME
+# converting text already typed in, to hand files from memoR started again to the running
+# one and to let the installer see memoR running (src/instance.rs), and to rename without
+# replacing and move to the Recycle Bin from the tree (src/file_ops.rs).
 raw-window-handle = "0.6"
 # Already in the tree through `windows`; named directly because its `implement` macro, which
 # makes the callback that keeps the Recycle Bin from deleting for good, refers to it by name.
@@ -46,6 +46,8 @@ windows = { version = "0.62", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

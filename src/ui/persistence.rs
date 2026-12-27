@@ -150,8 +150,8 @@ impl MemorWindow {
             return;
         }
         // Text the IME is still converting goes into the session, or the question to save.
-        // Not while the check runs: the text keeps the keyboard then, and the IME, which
-        // memoR cannot stop, would type the conversion again after the committed text.
+        // Not while the check runs: the text keeps the keyboard then, so another conversion
+        // could start before it ends.
         for index in 0..self.tabs.len() {
             self.finish_composing(index, window, cx);
         }
