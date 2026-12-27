@@ -77,6 +77,8 @@ pub struct StatusButton {
     pub id: &'static str,
     pub text: SharedString,
     pub tooltip: &'static str,
+    /// Waits to be seen to, so it stands out from the counts, in the color of a link.
+    pub calls: bool,
     /// What the button opened is showing, so the button keeps its highlight.
     pub pressed: bool,
     /// Where the button was last drawn, for placing what it opens.
@@ -218,6 +220,7 @@ fn status_button(button: StatusButton) -> impl IntoElement {
         .whitespace_nowrap()
         .rounded(size::BUTTON_RADIUS)
         .cursor_pointer()
+        .when(button.calls, |this| this.text_color(color::link()))
         .map(|this| {
             if button.pressed {
                 this.bg(color::selected_bg()).text_color(color::text())

@@ -25,6 +25,7 @@ pub struct Config {
     pub editor: EditorConfig,
     pub vault: VaultConfig,
     pub files: FilesConfig,
+    pub update: UpdateConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -106,6 +107,21 @@ impl Default for FilesConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    /// Ask GitHub for a new version each time memoR starts.
+    pub check_on_start: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            check_on_start: true,
+        }
+    }
+}
+
 /// One setting changed in the settings screen, or with Alt+Z.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -121,6 +137,7 @@ pub enum Change {
     VaultEnabled(bool),
     VaultRoot(String),
     Extensions(Vec<String>),
+    CheckOnStart(bool),
 }
 
 impl Change {
@@ -145,6 +162,7 @@ impl Change {
             Change::VaultEnabled(on) => config.vault.enabled = on,
             Change::VaultRoot(path) => config.vault.root_path = path,
             Change::Extensions(extensions) => config.files.extensions = extensions,
+            Change::CheckOnStart(on) => config.update.check_on_start = on,
         }
         config.clamp();
     }
@@ -424,6 +442,9 @@ mod tests {
         assert_eq!(config.vault.root_path, "D:\\Notes");
         assert_eq!(config.appearance, Appearance::default());
         assert_eq!(config.files, FilesConfig::default());
+        assert!(config.update.check_on_start);
+        save_to(&path, &[Change::CheckOnStart(false)]).unwrap();
+        assert!(!load_from(&path).0.update.check_on_start);
     }
 
     #[test]

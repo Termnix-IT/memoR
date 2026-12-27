@@ -1,6 +1,7 @@
 //! Main window: its state, actions, key bindings, notices and layout. The window's methods
 //! are split by topic into `tabs`, `files`, `disk`, `persistence`, `tree`, `quick_open`,
-//! `vault_search`, `settings`, `go_to_line`, `display`, `encoding_menu`, `tree_edit` and `tree_menu`.
+//! `vault_search`, `settings`, `update`, `go_to_line`, `display`, `encoding_menu`, `tree_edit` and
+//! `tree_menu`.
 
 mod disk;
 mod display;
@@ -24,6 +25,7 @@ mod tooltip;
 mod tree;
 mod tree_edit;
 mod tree_menu;
+mod update;
 mod vault_search;
 
 use std::cell::Cell;
@@ -62,6 +64,7 @@ use tab_bar::{Breadcrumb, TabBar, TabDrop, TabItem};
 use title_bar::CaptionButtons;
 use tree::Tree;
 use tree_menu::TreeMenu;
+use update::UpdateState;
 use vault_search::{Spot, VaultSearch};
 use workspace::EntryKind;
 
@@ -552,6 +555,11 @@ pub struct MemorWindow {
     /// not taken it over yet.
     wrap_in_session: bool,
     settings: Option<(Entity<Settings>, Subscription)>,
+    update_state: UpdateState,
+    /// The new version's installer, once downloaded.
+    installer: Option<crate::update::Installer>,
+    /// The window is closing so that `installer` can run.
+    install_on_close: bool,
     /// Vault mode is on, but its folder is not there, so the window runs in Notepad mode.
     vault_missing: bool,
     /// The look for the Vault's folder after the settings changed.
@@ -738,6 +746,9 @@ impl MemorWindow {
             config_broken: boot.config_broken,
             wrap_in_session: false,
             settings: None,
+            update_state: UpdateState::Unknown,
+            installer: None,
+            install_on_close: false,
             vault_missing,
             vault_switch: None,
             wheel_zoom: 0.,
@@ -801,6 +812,7 @@ impl MemorWindow {
             this.inbox = Some(inbox.clone());
             this._handover = Some(this.receive_handovers(inbox, window, cx));
         }
+        this.start_updates(cx);
         this
     }
 
@@ -1095,6 +1107,7 @@ impl Render for MemorWindow {
                         id: "status-zoom",
                         text: SharedString::from(format!("{}%", theme.zoom)),
                         tooltip: "100%に戻す（Ctrl+0）",
+                        calls: false,
                         pressed: false,
                         bounds: Rc::default(),
                         on_click: Rc::new(move |window, cx| {
@@ -1107,6 +1120,7 @@ impl Render for MemorWindow {
                     id: "status-encoding",
                     text: encoding,
                     tooltip: "文字コードを選ぶ",
+                    calls: false,
                     pressed: self.encoding_menu.is_some(),
                     bounds: self.encoding_anchor.clone(),
                     on_click: Rc::new(move |window, cx| {
@@ -1117,6 +1131,22 @@ impl Render for MemorWindow {
                 status.push(encoding.into());
             }
             status.push(SharedString::from(tab.line_ending.label()).into());
+        }
+        // Stays until it is seen to, and says no more than that: nothing comes up by itself
+        // over the text.
+        if self.update_state.release().is_some() {
+            let this = cx.entity();
+            status.push(StatusItem::Button(StatusButton {
+                id: "status-update",
+                text: "アップデートあり".into(),
+                tooltip: "設定画面の「アップデート」を開く",
+                calls: true,
+                pressed: false,
+                bounds: Rc::default(),
+                on_click: Rc::new(move |window, cx| {
+                    this.update(cx, |this, cx| this.open_update_settings(window, cx));
+                }),
+            }));
         }
         let notice = self.notice.clone().or_else(|| self.standing_notice.clone());
 

@@ -12,10 +12,12 @@ mod file_ops;
 mod fuzzy;
 mod instance;
 mod markdown;
+mod net;
 mod search;
 mod session;
 mod theme;
 mod ui;
+mod update;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -199,7 +201,7 @@ fn main() {
         }
     }
     // Only a memoR that goes on to open a window keeps the installer waiting.
-    instance::mark_running();
+    let running = instance::mark_running();
 
     application()
         .with_assets(assets::Assets)
@@ -230,6 +232,9 @@ fn main() {
             })
             .detach();
         });
+
+    // The window has closed and the session is saved, so memoR itself can be replaced now.
+    update::run_on_exit(running);
 }
 
 #[cfg(test)]

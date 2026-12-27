@@ -194,9 +194,9 @@ impl MemorWindow {
                 this.update_in(cx, |this, window, cx| {
                     this.closing = false;
                     if close && !this.open_late_handovers(window, cx) {
-                        this.closed = true;
-                        window.remove_window();
+                        this.finish_close(window);
                     } else {
+                        this.install_on_close = false;
                         this.schedule_session_save(cx);
                     }
                 })
@@ -210,8 +210,9 @@ impl MemorWindow {
                 this.update_in(cx, |this, window, cx| {
                     this.closing = false;
                     if close && !this.open_late_handovers(window, cx) {
-                        this.closed = true;
-                        window.remove_window();
+                        this.finish_close(window);
+                    } else {
+                        this.install_on_close = false;
                     }
                 })
                 .ok();

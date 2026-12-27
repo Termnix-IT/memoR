@@ -496,6 +496,8 @@ pub mod size {
     /// Space between a tree row's icon and its name.
     pub const TREE_ICON_GAP: Pixels = px(6.);
     /// Between the mark of a notice and its text.
+    /// Beside text that wraps, the mark goes this far down, to the middle of the first line.
+    pub const NOTICE_ICON_DROP: Pixels = px(2.);
     pub const NOTICE_ICON_GAP: Pixels = px(6.);
     pub const TREE_PADDING_X: Pixels = px(12.);
     /// Space between the sidebar header and the first row of the tree.

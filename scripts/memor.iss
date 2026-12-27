@@ -11,6 +11,7 @@
 [Setup]
 ; Never change AppId: Windows tells installs of memoR apart from other programs by it, and
 ; a new version installs over the old one only when it matches.
+; memoR reads it as well, to tell whether Setup put it there (UNINSTALL_KEY in src/update.rs).
 AppId={{02482EF8-EDF4-45E5-A151-600EF5FE015C}
 AppName=memoR
 AppVersion={#AppVersion}
@@ -45,9 +46,12 @@ UninstallDisplayIcon={app}\memor.exe
 AppMutex={#RunningMutex}
 CloseApplications=no
 CloseApplicationsFilterExcludes=memor.exe
+; Two Setups at once, one opened by hand and one by memoR, would write over each other.
+SetupMutex=memoR.Setup
 ; Tells Explorer about the "Open with" entries below as soon as they change.
 ChangesAssociations=yes
 OutputDir={#OutputDir}
+; memoR looks for this name among the files of a release (src/update.rs).
 OutputBaseFilename=memoR-{#AppVersion}-windows-x64-setup
 Compression=lzma2/max
 SolidCompression=yes
@@ -103,4 +107,18 @@ begin
     while CheckForMutexes('{#RunningMutex}') do
       if MsgBox(FmtMessage(SetupMessage(msgSetupAppRunningError), ['memoR']), mbError, MB_OKCANCEL) = IDCANCEL then
         Abort;
+end;
+
+// memoR updates itself by closing and running this with /SILENT and /STARTMEMOR=1. Whether
+// or not it went well, the user gets memoR back: the new one, or the one still there.
+procedure DeinitializeSetup;
+var
+  ResultCode: Integer;
+begin
+  if ExpandConstant('{param:STARTMEMOR|0}') = '1' then
+    try
+      Exec(ExpandConstant('{app}\memor.exe'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+    except
+      // Setup ended before it knew the folder, as when another memoR is running.
+    end;
 end;

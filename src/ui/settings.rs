@@ -14,6 +14,7 @@ use gpui::{
 use super::editor::{SearchField, SearchFieldEvent, list_scrollbar, pane_scrollbar};
 use super::files::{Busy, path_key};
 use super::tab_bar::plain_icon_button;
+use super::update::UpdateState;
 use super::*;
 use crate::assets::icon::{CHECK, CHEVRON_DOWN, NOTICE_ERROR, SEARCH, TAB_ADD, TAB_CLOSE};
 use crate::config::{self, Change, Config};
@@ -33,19 +34,31 @@ impl MemorWindow {
             return;
         }
         let (config, missing) = (self.config.clone(), self.vault_missing);
-        let view = cx.new(|cx| Settings::new(config, missing, window, cx));
+        let update = self.update_state.clone();
+        let view = cx.new(|cx| Settings::new(config, missing, update, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 SettingsEvent::Change(change) => this.change_config(change.clone(), window, cx),
                 SettingsEvent::PickFolder { enable } => {
                     this.pick_vault_folder(*enable, window, cx);
                 }
+                SettingsEvent::Update => this.update_action(window, cx),
                 SettingsEvent::Dismissed => this.close_settings(window, cx),
             });
         self.settings = Some((view, subscription));
         // A file still being read opens without taking the keys, which would close this.
         self.pick_serial += 1;
         cx.notify();
+    }
+
+    /// Opens the settings at what there is to update to.
+    pub(super) fn open_update_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            self.open_settings(&OpenSettings, window, cx);
+        }
+        if let Some((view, _)) = &self.settings {
+            view.update(cx, |view, cx| view.show_category(Category::Update, cx));
+        }
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -114,11 +127,13 @@ impl MemorWindow {
     }
 
     /// Shows the open settings screen what is set now.
-    fn update_settings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn update_settings(&mut self, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.settings {
             let (config, missing) = (self.config.clone(), self.vault_missing);
+            let update = self.update_state.clone();
             view.update(cx, |view, cx| {
                 view.config = config;
+                view.update = update;
                 view.vault_missing = missing;
                 cx.notify();
             });
@@ -306,6 +321,8 @@ pub(super) enum SettingsEvent {
     PickFolder {
         enable: bool,
     },
+    /// Go on with the update: look for one, download it or move to it.
+    Update,
     Dismissed,
 }
 
@@ -346,12 +363,15 @@ enum Control {
     VaultFolder,
     AllFiles,
     Extensions,
+    Update,
+    CheckOnStart,
 }
 
 pub(super) struct Settings {
     config: Config,
     /// Vault mode is on, but its folder is not there.
     vault_missing: bool,
+    update: UpdateState,
     category: Category,
     /// The control the keys act on. It is outlined once a key has been used.
     cursor: Control,
@@ -381,6 +401,7 @@ impl Settings {
     fn new(
         config: Config,
         vault_missing: bool,
+        update: UpdateState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -426,6 +447,7 @@ impl Settings {
         Self {
             config,
             vault_missing,
+            update,
             category: Category::Appearance,
             cursor: Control::Categories,
             keyed: false,
@@ -462,7 +484,7 @@ impl Settings {
                 Control::AllFiles,
                 Control::Extensions,
             ],
-            Category::Update => Vec::new(),
+            Category::Update => vec![Control::Update, Control::CheckOnStart],
         });
         controls
     }
@@ -496,6 +518,9 @@ impl Settings {
             "right" if self.cursor == Control::Categories => self.move_cursor(false, window, cx),
             "left" => self.step(self.cursor, false, cx),
             "right" => self.step(self.cursor, true, cx),
+            // Held down, the key would go from one step of an update to the next, to closing
+            // memoR.
+            "enter" | "space" if event.is_held && self.cursor == Control::Update => {}
             "enter" | "space" => self.press(self.cursor, window, cx),
             _ => return,
         }
@@ -607,6 +632,10 @@ impl Settings {
                 }
                 self.change(Change::Extensions(extensions), cx);
             }
+            Control::CheckOnStart => {
+                self.change(Change::CheckOnStart(!self.config.update.check_on_start), cx);
+            }
+            Control::Update => cx.emit(SettingsEvent::Update),
             Control::FontSize
             | Control::LineHeight
             | Control::EditorMaxWidth
@@ -913,14 +942,61 @@ impl Settings {
                 ),
             ],
             Category::Vault => self.vault_rows(cx),
-            Category::Update => vec![row(
-                "バージョン",
-                None,
-                div()
-                    .text_color(color::text_secondary())
-                    .child(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))),
-            )],
+            Category::Update => vec![
+                self.update_row(cx),
+                row(
+                    "起動時に確認する",
+                    Some(
+                        "memoRを起動するたびに、新しいバージョンがあるかGitHubで確認します。"
+                            .into_any_element(),
+                    ),
+                    self.toggle(Control::CheckOnStart, self.config.update.check_on_start, cx),
+                ),
+            ],
         }
+    }
+
+    /// This version, what is known about a newer one, and the button that goes on from there.
+    fn update_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let message = self.update.message();
+        let note = if self.update.failed() {
+            failure(message).into_any_element()
+        } else {
+            div()
+                // News, unlike what the other settings say under their names.
+                .when(self.update.release().is_some(), |note| {
+                    note.text_color(color::text_secondary())
+                })
+                .child(message)
+                .into_any_element()
+        };
+        let label = self.update.action();
+        let button = if self.update.busy() {
+            inactive_button(label).into_any_element()
+        } else {
+            button("update", label)
+                // The way on to the new version is what this page is for by then.
+                .when(self.update.release().is_some(), |button| {
+                    button
+                        .bg(color::primary_button())
+                        .text_color(color::primary_button_text())
+                        .hover(|button| button.bg(color::primary_button_hover()))
+                })
+                .on_click(Self::on_press(
+                    Control::Update,
+                    |this, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.press(Control::Update, window, cx);
+                    },
+                    cx,
+                ))
+                .into_any_element()
+        };
+        row(
+            concat!("現在のバージョン ", env!("CARGO_PKG_VERSION")),
+            Some(note),
+            self.ring(Control::Update, button),
+        )
     }
 
     fn vault_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -945,19 +1021,9 @@ impl Settings {
                     }),
             )
             .when(self.vault_missing, |folder| {
-                folder.child(
-                    div()
-                        .flex()
-                        .gap(dims::NOTICE_ICON_GAP)
-                        .text_color(color::notice_error())
-                        .child(icon(NOTICE_ERROR, dims::ICON).text_color(color::notice_error()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child("フォルダが見つからないため、現在はメモ帳モードです。"),
-                        ),
-                )
+                folder.child(failure(
+                    "フォルダが見つからないため、現在はメモ帳モードです。",
+                ))
             })
             .into_any_element();
         let mut rows = vec![
@@ -1374,6 +1440,33 @@ fn row(label: &'static str, note: Option<AnyElement>, control: impl IntoElement)
         )
         .child(control)
         .into_any_element()
+}
+
+/// Something that did not work, under the name of its setting.
+fn failure(message: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .gap(dims::NOTICE_ICON_GAP)
+        .text_color(color::notice_error())
+        .child(
+            icon(NOTICE_ERROR, dims::ICON)
+                .mt(dims::NOTICE_ICON_DROP)
+                .text_color(color::notice_error()),
+        )
+        .child(div().flex_1().min_w_0().child(message.into()))
+}
+
+/// In the place of a [`button`] while there is nothing to press.
+fn inactive_button(label: &'static str) -> Div {
+    div()
+        .h(dims::BUTTON_HEIGHT)
+        .px(dims::SETTINGS_BUTTON_PADDING_X)
+        .flex()
+        .items_center()
+        .rounded(dims::BUTTON_RADIUS)
+        .bg(color::button())
+        .text_color(color::text_disabled())
+        .child(label)
 }
 
 fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {

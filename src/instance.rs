@@ -67,12 +67,30 @@ impl Drop for Inbox {
 /// it does not depend on the session folder, so a memoR on any profile counts.
 pub const RUNNING_MUTEX: &str = "memoR.Running";
 
-/// Takes [`RUNNING_MUTEX`] for the rest of the process's life. The handle is never closed:
-/// Windows closes it when the process exits. Failing to take it changes nothing but that
-/// the installer cannot tell memoR is running.
+/// Holds [`RUNNING_MUTEX`] until dropped, at the end of `main`.
+#[must_use]
+pub struct Running {
+    #[cfg(windows)]
+    mutex: Option<windows::Win32::Foundation::HANDLE>,
+}
+
 #[cfg(windows)]
-pub fn mark_running() {
-    let _ = create_mutex(RUNNING_MUTEX);
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mutex) = self.mutex.take() {
+            // SAFETY: a handle this owns, closed only here.
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(mutex) };
+        }
+    }
+}
+
+/// Takes [`RUNNING_MUTEX`]. Failing to take it changes nothing but that the installer cannot
+/// tell memoR is running.
+#[cfg(windows)]
+pub fn mark_running() -> Running {
+    Running {
+        mutex: create_mutex(RUNNING_MUTEX).ok(),
+    }
 }
 
 /// Creates the named mutex, or opens it when it already exists, without owning it.
@@ -87,7 +105,9 @@ fn create_mutex(name: &str) -> windows::core::Result<windows::Win32::Foundation:
 }
 
 #[cfg(not(windows))]
-pub fn mark_running() {}
+pub fn mark_running() -> Running {
+    Running {}
+}
 
 /// Tells `WM_COPYDATA` messages meant for memoR from any others ("memR" and a format
 /// number).
