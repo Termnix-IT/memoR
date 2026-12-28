@@ -1394,7 +1394,13 @@ impl Render for MemorWindow {
             });
         let sliding_toggle = slide.map(|slide| {
             let rest = title_bar::under_scrim(title_bar::icon_color(window), scrim);
-            sidebar::sliding_toggle(rest, slide.opening(), Rc::new(toggle_sidebar.clone()))
+            let app_mark = title_bar::app_mark("sliding-mark", window, scrim);
+            sidebar::sliding_toggle(
+                app_mark,
+                rest,
+                slide.opening(),
+                Rc::new(toggle_sidebar.clone()),
+            )
         });
         let sidebar_width = docked_width
             .unwrap_or_else(|| sidebar::overlay_width(self.sidebar_width, viewport.width));

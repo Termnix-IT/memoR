@@ -6,6 +6,10 @@ use gpui::{AssetSource, Result, SharedString};
 
 /// Paths to pass to `svg().path(...)`.
 pub mod icon {
+    /// The app icon in one color, by the pixels it was drawn for.
+    pub const APP_MARK_16: &str = "icons/app-mark-16.svg";
+    pub const APP_MARK_24: &str = "icons/app-mark-24.svg";
+    pub const APP_MARK_32: &str = "icons/app-mark-32.svg";
     pub const ARROW_DOWN: &str = "icons/arrow-down.svg";
     pub const ARROW_UP: &str = "icons/arrow-up.svg";
     pub const CHECK: &str = "icons/check.svg";
@@ -37,6 +41,9 @@ macro_rules! files {
 }
 
 const FILES: &[(&str, &[u8])] = files![
+    "icons/app-mark-16.svg",
+    "icons/app-mark-24.svg",
+    "icons/app-mark-32.svg",
     "icons/arrow-down.svg",
     "icons/arrow-up.svg",
     "icons/check.svg",
@@ -94,6 +101,9 @@ mod tests {
     #[test]
     fn every_icon_is_built_in() {
         for path in [
+            icon::APP_MARK_16,
+            icon::APP_MARK_24,
+            icon::APP_MARK_32,
             icon::CHECK,
             icon::CHEVRON_DOWN,
             icon::CHEVRON_RIGHT,

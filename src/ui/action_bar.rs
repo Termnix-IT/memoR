@@ -79,7 +79,7 @@ fn bar_button(button: BarButton) -> impl IntoElement {
         .border_color(transparent_black())
         .when(on, |button| {
             button
-                .bg(color::selected_bg())
+                .bg(color::toggle_on_bg())
                 .border_color(color::toggle_on_border())
         })
         .when(!on, |button| {
@@ -94,7 +94,7 @@ fn bar_button(button: BarButton) -> impl IntoElement {
         .child(
             icon(glyph, size::ICON)
                 .text_color(if on {
-                    color::text()
+                    color::toggle_on_icon()
                 } else {
                     color::chrome_icon()
                 })

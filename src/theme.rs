@@ -40,7 +40,7 @@ struct Tone {
 const STRONG: Tone = Tone {
     surface_bg: 0x22211F,
     text: 0xF2EFE9,
-    caret: 0xA9D6EC,
+    caret: 0xFF8659,
     chrome_bg: 0x100F0E,
     border: 0x262421,
     chrome_text_current: 0xB5B1A9,
@@ -61,7 +61,7 @@ const STRONG: Tone = Tone {
 const MEDIUM: Tone = Tone {
     surface_bg: 0x21201E,
     text: 0xEDEAE4,
-    caret: 0x9CC9E0,
+    caret: 0xEC7347,
     chrome_bg: 0x131211,
     border: 0x292724,
     chrome_text_current: 0xC4C0B8,
@@ -81,7 +81,7 @@ const MEDIUM: Tone = Tone {
 const SOFT: Tone = Tone {
     surface_bg: 0x201F1D,
     text: 0xE8E5DF,
-    caret: 0x8FBBD2,
+    caret: 0xE46E44,
     chrome_bg: 0x151413,
     border: 0x2B2926,
     chrome_text_current: 0xCFCBC4,
@@ -114,9 +114,10 @@ fn tone() -> &'static Tone {
     &TONE
 }
 
-/// Palette: warm ink surfaces with two accents. `accent`, an indigo grey, marks where the user
-/// is (the open file, the caret, the focus, the selection); `amber` marks what asks for a look
-/// (unsaved text, search matches). `CHROME_BG` is the sidebar / tab bar, `SURFACE_BG` the editor
+/// Palette: warm ink surfaces with three accents. `signature`, the orange of the app icon,
+/// marks what is live (the caret, unsaved text, what is switched on). `accent`, an indigo grey,
+/// marks where the user is (the open file, the focus, the selection); `amber` marks what asks
+/// for a look (search matches). `CHROME_BG` is the sidebar / tab bar, `SURFACE_BG` the editor
 /// and the active tab, `POPUP_BG` everything that opens over them. The `chrome_*` colors are for
 /// what surrounds the text and stay quieter than it; the `text_*` ones are for popups, which
 /// are read while they are open.
@@ -196,12 +197,25 @@ pub mod color {
         rgb(0x7A766F)
     }
 
-    /// Where the user is: the open tab, the caret, the frame of what has the focus.
+    /// Where the user is: the open tab, the frame of what has the focus.
     pub fn accent() -> Rgba {
         rgb(0x78A2B8)
     }
-    /// What asks for a look: the unsaved dot, and the matches of a search.
-    pub fn amber() -> Rgba {
+    /// The orange of the app icon: what is live in memoR. The app's mark, the unsaved dot and,
+    /// in shades of it, the caret and what is switched on. Kept to small shapes, never used for
+    /// words, so it neither tires the eye nor passes for [`notice_error`].
+    pub fn signature() -> Rgba {
+        rgb(0xE05D2E)
+    }
+    /// The app's mark while another window is in use, dimmed like the icons beside it.
+    pub fn signature_off() -> Rgba {
+        chrome_bg().blend(Rgba {
+            a: 0.55,
+            ..signature()
+        })
+    }
+    /// What asks for a look: the matches of a search.
+    fn amber() -> Rgba {
         rgb(0xD4A36A)
     }
     /// Notices about something that failed. Redder than [`amber`], so neither passes for the
@@ -255,7 +269,10 @@ pub mod color {
     /// paints the matches in the selection color: once, greyed, under every match, and once
     /// or twice more under the current one. [`amber`] at 17%.
     pub fn search_selection() -> Rgba {
-        rgba(0xD4A36A2B)
+        Rgba {
+            a: 43. / 255.,
+            ..amber()
+        }
     }
     /// Under every match, below what gpui-base paints. With that on top it shows as #58452C.
     pub fn match_bg() -> Rgba {
@@ -279,7 +296,7 @@ pub mod color {
     pub fn matched_letters() -> Rgba {
         rgb(0xE0B278)
     }
-    /// [`accent`], brightened so the caret is found at once.
+    /// [`signature`], brightened so the caret is found at once.
     pub fn caret() -> Rgba {
         rgb(tone().caret)
     }
@@ -382,10 +399,27 @@ pub mod color {
     pub fn focus_outline() -> Rgba {
         accent()
     }
-    /// Frames a toggle that is on, such as "Aa" in the search bar. Darker than
-    /// [`field_focus_border`], so it does not pass for the field being typed in.
+    /// Behind a button that is on, such as "Aa" in the search bar and those of the action bar:
+    /// [`signature`] at 14%.
+    pub fn toggle_on_bg() -> Rgba {
+        rgba(0xE05D2E24)
+    }
+    /// Frames the same, darker than [`signature`] so that it stays an outline, yet at 3:1
+    /// against what it lies on.
     pub fn toggle_on_border() -> Rgba {
-        rgb(0x658A9E)
+        rgb(0xC25A34)
+    }
+    /// The icon of an action bar button that is on.
+    pub fn toggle_on_icon() -> Rgba {
+        rgb(0xF08A63)
+    }
+    /// The track of a switch that is on. Deeper than [`signature`], as the settings show many
+    /// of them at once, and its knob is near white.
+    pub fn switch_on() -> Rgba {
+        rgb(0xB8502B)
+    }
+    pub fn switch_on_hover() -> Rgba {
+        rgb(0xC65A33)
     }
     /// The button a dialog recommends, and the others.
     pub fn primary_button() -> Rgba {
@@ -469,9 +503,13 @@ pub mod size {
     /// The strip that takes the pointer over the sidebar's right border, centered on it.
     pub const SIDEBAR_RESIZE_HANDLE: Pixels = px(6.);
     pub const ICON_BUTTON: Pixels = px(28.);
-    /// The room the sidebar toggle takes at the start of the tab bar: the button and 4px on
-    /// each side.
-    pub const SIDEBAR_TOGGLE_ROOM: Pixels = px(36.);
+    /// From the window's left edge to the app's mark.
+    pub const APP_MARK_INSET: Pixels = px(10.);
+    /// The mark with that inset, and 2px that keep it apart from the button after it.
+    pub const APP_MARK_ROOM: Pixels = px(28.);
+    /// The room the app's mark and the sidebar toggle take at the start of the title bar: the
+    /// mark's, then the button and 4px on each side.
+    pub const SIDEBAR_TOGGLE_ROOM: Pixels = px(64.);
     /// The width of a `border_*_1()` line, for layout math around one.
     pub const BORDER: Pixels = px(1.);
     /// The line between two inactive tabs, shorter than the tab and centered in it.

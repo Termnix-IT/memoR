@@ -9,7 +9,8 @@ use gpui::{
     WindowControlArea, div,
 };
 
-use super::platform;
+use super::{icon, platform};
+use crate::assets::icon::{APP_MARK_16, APP_MARK_24, APP_MARK_32};
 use crate::theme::{Theme, color, size};
 
 /// Windows 11's caption glyphs, at the same code points in both caption fonts.
@@ -58,6 +59,29 @@ pub(super) fn icon_color(window: &Window) -> Rgba {
     } else {
         color::chrome_icon_off()
     }
+}
+
+/// The app's mark at the window's top-left corner, where Windows shows the icon in its own title
+/// bar. It is part of the empty room: it moves the window and has its menu. Drawn in one color,
+/// it dims with the icons beside it.
+pub(super) fn app_mark(id: &'static str, window: &Window, scrim: Option<Rgba>) -> Stateful<Div> {
+    let glyph = match window.scale_factor() {
+        scale if scale < 1.25 => APP_MARK_16,
+        scale if scale < 1.75 => APP_MARK_24,
+        _ => APP_MARK_32,
+    };
+    let rest = if window.is_window_active() {
+        color::signature()
+    } else {
+        color::signature_off()
+    };
+    drag_area(id)
+        .flex_none()
+        .w(size::APP_MARK_ROOM)
+        .pl(size::APP_MARK_INSET)
+        .flex()
+        .items_center()
+        .child(icon(glyph, size::ICON).text_color(under_scrim(rest, scrim)))
 }
 
 /// Lays `scrim` over `controls`, the tabs and buttons of the title bar, while a dialog or a box

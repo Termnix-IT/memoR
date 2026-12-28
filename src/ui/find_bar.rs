@@ -441,7 +441,7 @@ impl MemorWindow {
                     .map(|button| {
                         if bar.case_sensitive {
                             button
-                                .bg(color::selected_bg())
+                                .bg(color::toggle_on_bg())
                                 .border_color(color::toggle_on_border())
                                 .text_color(color::text())
                         } else {

@@ -506,6 +506,8 @@ impl Overflow {
 impl RenderOnce for TabBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rest = title_bar::icon_color(window);
+        // Dimmed along with the tabs.
+        let app_mark = title_bar::app_mark("tab-bar-mark", window, None);
         let font = Theme::global(cx).font.clone();
         let text_system = window.text_system().clone();
         let title_width = move |title: &SharedString| {
@@ -638,7 +640,7 @@ impl RenderOnce for TabBar {
                                                 .absolute()
                                                 .size_1p5()
                                                 .rounded_full()
-                                                .bg(color::amber())
+                                                .bg(color::signature())
                                                 .group_hover(group.clone(), |s| s.invisible()),
                                         )
                                         .child(
@@ -764,7 +766,7 @@ impl RenderOnce for TabBar {
                     .when_some(self.on_toggle_sidebar, |bar, on_toggle| {
                         // Before the left arrow, a line keeps the toggle apart from the arrows
                         // that move the tabs, as the sidebar's border does while it is open.
-                        bar.child(
+                        bar.child(app_mark).child(
                             div()
                                 .flex_none()
                                 .h_full()

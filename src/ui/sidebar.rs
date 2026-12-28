@@ -151,6 +151,7 @@ impl Sidebar {
 impl RenderOnce for Sidebar {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let rest = title_bar::under_scrim(title_bar::icon_color(window), self.dim);
+        let app_mark = title_bar::app_mark("sidebar-mark", window, self.dim);
         div()
             .flex_none()
             .w(self.width)
@@ -165,11 +166,12 @@ impl RenderOnce for Sidebar {
                 div()
                     .flex_none()
                     .h(size::TAB_BAR_HEIGHT)
-                    .px_1()
+                    .pr_1()
                     .flex()
                     .items_center()
                     .gap_1()
                     .text_color(color::chrome_text_quiet())
+                    .child(app_mark)
                     .map(|header| match self.on_toggle {
                         Some(on_toggle) => header.child(icon_button(
                             "toggle-sidebar",
@@ -377,9 +379,14 @@ pub fn sliding(sidebar: Sidebar, width: Pixels, openness: f32, opening: bool) ->
         })
 }
 
-/// The toggle while the sidebar slides: at rest it is in the sidebar's header or
-/// in the tab bar, at this same place, but neither has all of it on the way.
-pub fn sliding_toggle(rest: Rgba, opening: bool, on_toggle: ClickHandler) -> Div {
+/// The app's mark and the toggle while the sidebar slides: at rest they are in the sidebar's
+/// header or in the tab bar, at this same place, but neither has all of them on the way.
+pub fn sliding_toggle(
+    app_mark: impl IntoElement,
+    rest: Rgba,
+    opening: bool,
+    on_toggle: ClickHandler,
+) -> Div {
     div()
         .absolute()
         .top_0()
@@ -388,7 +395,8 @@ pub fn sliding_toggle(rest: Rgba, opening: bool, on_toggle: ClickHandler) -> Div
         .w(size::SIDEBAR_TOGGLE_ROOM)
         .flex()
         .items_center()
-        .justify_center()
+        .gap_1()
+        .child(app_mark)
         .child(icon_button(
             "toggle-sidebar",
             sidebar_toggle_icon(),

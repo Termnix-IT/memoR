@@ -1178,9 +1178,9 @@ impl Settings {
                     if on {
                         track
                             .justify_end()
-                            .bg(color::primary_button())
-                            .border_color(color::primary_button())
-                            .hover(|track| track.bg(color::primary_button_hover()))
+                            .bg(color::switch_on())
+                            .border_color(color::switch_on())
+                            .hover(|track| track.bg(color::switch_on_hover()))
                     } else {
                         track
                             .bg(color::button())
@@ -1219,10 +1219,10 @@ impl Settings {
                 .map(|segment| {
                     if on {
                         segment
-                            .bg(color::selected_bg())
+                            .bg(color::toggle_on_bg())
                             .border_color(color::toggle_on_border())
                             .text_color(color::text())
-                            .hover(|segment| segment.bg(color::selected_bg()))
+                            .hover(|segment| segment.bg(color::toggle_on_bg()))
                     } else {
                         segment
                             .border_color(gpui::transparent_black())
