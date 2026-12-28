@@ -1,6 +1,6 @@
-# Rebuilds assets/app/memor.ico from the two app icon SVGs.
-# The small SVG is drawn for 16-32 px and the large one for 48 px and up. Each size is
-# stored as PNG inside the .ico (supported since Windows Vista), which keeps the file
+# Rebuilds assets/app/memor.ico from the app icon SVGs.
+# 16, 24 and 32 px have an SVG drawn for their own pixels, as a shrunk one would blur in the
+# taskbar; 20 px takes the 24 px one, and 48 px and up the large one. Each size is stored as PNG inside the .ico (supported since Windows Vista), which keeps the file
 # small; ImageMagick would store the 256 px image uncompressed.
 # Requires resvg on PATH. Run from anywhere: pwsh scripts/make-icon.ps1
 
@@ -11,7 +11,12 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $sizes = 16, 20, 24, 32, 48, 64, 256
     $images = foreach ($size in $sizes) {
-        $svg = if ($size -le 32) { 'memor-icon-small.svg' } else { 'memor-icon.svg' }
+        $svg = switch ($size) {
+            16 { 'memor-icon-16.svg' }
+            { $_ -in 20, 24 } { 'memor-icon-24.svg' }
+            32 { 'memor-icon-32.svg' }
+            default { 'memor-icon.svg' }
+        }
         $png = Join-Path $work "$size.png"
         & resvg -w $size -h $size (Join-Path $app $svg) $png
         if ($LASTEXITCODE -ne 0) { throw "resvg failed for $size px" }
