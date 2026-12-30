@@ -24,8 +24,10 @@ try {
     # (Setting one to $null through .NET would leave it set to an empty string.)
     # Panic messages name the source file, and dependencies are built from Cargo's home folder,
     # usually under the user's profile, so its path is replaced: memor.exe must not carry the
-    # name of whoever built it. CARGO_ENCODED_RUSTFLAGS separates the flags with 0x1F, so a
-    # path with spaces stays one flag.
+    # name of whoever built it. The code some dependencies generate while building lies in this
+    # repository's target folder, so the repository's path is replaced as well.
+    # CARGO_ENCODED_RUSTFLAGS separates the flags with 0x1F, so a path with spaces stays one
+    # flag.
     $flagVariables = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'
     $savedFlags = @{}
     foreach ($variable in $flagVariables) {
@@ -36,6 +38,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = @(
         '-Ctarget-feature=+crt-static'
         "--remap-path-prefix=$cargoHome=cargo"
+        "--remap-path-prefix=$root=memoR"
     ) -join [char]0x1F
     try {
         cargo build --release --locked --target $triple --target-dir $dist
